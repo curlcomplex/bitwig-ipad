@@ -16,6 +16,7 @@ from ott_vst3 import OTT_BUNDLE, stage_ott, stage_ott_bridges
 from nam_vst3 import NAM_BUNDLE, stage_nam, stage_nam_shader, stage_nam_runtime
 from fabfilter_clap import RELEASES, stage_fabfilter, stage_fabfilter_runtime, validate_fabfilter_sources
 from local_config import build_identity, jni_include_paths, selected_simulator, simulator_argument
+from status_row_inset import prepare_status_row_inset
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--run',action='store_true',help='Install and launch the built Simulator host')
 simulator_argument(parser)
@@ -243,6 +244,11 @@ if args.embedded_engine:
         helper_path.parent.mkdir(parents=True,exist_ok=True)
         if not helper_path.is_symlink(): helper_path.symlink_to('../../../../../../Frameworks/BitwigPluginHost.bundle')
 for name in ['bitwig.jar','libs.jar']: shutil.copy2(SOURCE/'Java'/name,APP/name)
+status_row_inset = False
+if args.device and bitwig.version == '6.1.7':
+    status_row_inset = prepare_status_row_inset(APP/'bitwig.jar', APP/'StatusRowInset.jar')
+    if not status_row_inset:
+        print('Stock status-row layout differs; keeping its original margins')
 if managed_plugin_refresh:
     jdk_bin = Path(jni_headers[0]).parent/'bin'
     with tempfile.TemporaryDirectory(dir=BUILD) as scratch:
@@ -320,6 +326,9 @@ if args.device:
     resources += [{'path':str(BUILD/'Assets.xcassets'),'buildPhase':'resources'}]
     resources += [{'path':str(APP/name),'buildPhase':'resources'} for name in ['bitwig.jar','libs.jar','native-imports.json']]
     java_defines = ['$(inherited)', 'FULL_BITWIG_HOST=1']
+    if status_row_inset:
+        resources.append({'path':str(APP/'StatusRowInset.jar'),'buildPhase':'resources'})
+        java_defines.append('BW_STATUS_ROW_INSET=1')
     if managed_plugin_refresh:
         resources.append({'path':str(APP/'ManagedPluginRefresh.jar'),'buildPhase':'resources'})
         java_defines.append('BW_MANAGED_PLUGIN_REFRESH=1')
