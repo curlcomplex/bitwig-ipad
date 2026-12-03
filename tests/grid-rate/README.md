@@ -37,7 +37,7 @@ python3 tests/grid-rate/6.1.10/build-factory-signed-dsp-catalog.py \
   "$BITWIG_APP" "$GRID_SCRATCH"
 ```
 
-The factory build includes 1× and 4× at the default compiler configurations of 48 kHz/560, 48 kHz/256 and 44.1 kHz/256. Use `--configuration SAMPLE_RATE BLOCK_SIZE` to choose contexts, and add `--device-cache "$NITRO_CACHE"` to include entries captured from the target iPad. The headless loader omits the two CV Pitch I/O modules that require live hardware. Comb and Drunk Fold variants that need unlinked Nitro helpers are omitted with their symbol names reported.
+The factory build includes 1× and 4× at the default compiler configurations of 48 kHz/560, 48 kHz/256 and 44.1 kHz/256. Use `--configuration SAMPLE_RATE BLOCK_SIZE` to choose contexts, and add `--device-cache "$NITRO_CACHE"` to include entries captured from the target iPad. The headless loader omits the two CV Pitch I/O modules that require live hardware. The catalog builder reports and omits variants that need an unavailable Nitro helper.
 
 To build only from a device cache, copy the exact 6.1.10 Nitro directory and its partition version files to an ignored local build directory.
 
