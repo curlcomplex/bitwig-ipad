@@ -90,6 +90,9 @@ extern dispatch_source_t BWStartDSPProfile(const struct mach_header *header, NSS
                 BWDspFirHelper fir = (BWDspFirHelper)((uintptr_t)header + 0x27938e0);
                 bool (*registerFir)(BWDspFirHelper) = dlsym(catalog, "BWDspProgramRegisterFirHelper");
                 if (registerFir) registerFir(fir);
+                BWDspExternDataHelper externData = (BWDspExternDataHelper)((uintptr_t)header + 0x2791eb0);
+                bool (*registerExternData)(BWDspExternDataHelper) = dlsym(catalog, "BWDspProgramRegisterExternDataHelper");
+                if (registerExternData) registerExternData(externData);
 #elif !BW_STOCK_ENGINE_DEBUG
                 bool (*installMemory)(const void*)=dlsym(posix,"BWInstallEngineMemoryManager");
                 if(!installMemory||!installMemory(header)){

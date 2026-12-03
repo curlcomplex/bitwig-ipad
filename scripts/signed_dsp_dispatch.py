@@ -8,6 +8,8 @@ from pathlib import Path
 
 DISPATCH_START = 0x102784CD8
 DISPATCH_END = 0x102784F24
+NITRO_OPTIMIZER_BRANCH = 0x102784258
+NITRO_OPTIMIZER_END = 0x10278430C
 RENDER_PORT_LOAD = 0x101BB3F58
 RENDER_PORT_GUARD = DISPATCH_START + 0x200
 ENGINE_TEXT_SHA256 = "7d8cab29fcdfa3e92a664ac79bf65ed0b65fca41b38d0b661311ef1b2a42961d"
@@ -47,9 +49,12 @@ def install_signed_dsp_dispatch(engine, source):
 
     start = offset + DISPATCH_START - address
     end = offset + DISPATCH_END - address
+    optimizer_branch = offset + NITRO_OPTIMIZER_BRANCH - address
     render_port = offset + RENDER_PORT_LOAD - address
     if hashlib.sha256(image[start:end]).hexdigest() != DISPATCH_SHA256:
         raise ValueError("Stock Nitro dispatch bytes differ from the expected layout")
+    if struct.unpack_from("<I", image, optimizer_branch)[0] != 0x540005A1:
+        raise ValueError("Stock Nitro optimizer branch differs from the expected layout")
     if struct.unpack_from("<I", image, render_port)[0] != 0xF9400100:
         raise ValueError("Stock render-port load differs from the expected layout")
 
@@ -68,6 +73,10 @@ def install_signed_dsp_dispatch(engine, source):
         raise ValueError("Signed DSP dispatch exceeds its pinned instruction range")
     nop = struct.pack("<I", 0xD503201F)
     image[start:end] = code + nop * ((end - start - len(code)) // 4)
+    # The optional LLVM optimizer can crash before the signed DSP dispatch.
+    # Take the stock path that leaves the module intact for signed execution.
+    optimizer_delta = (NITRO_OPTIMIZER_END - NITRO_OPTIMIZER_BRANCH) // 4
+    struct.pack_into("<I", image, optimizer_branch, 0x14000000 | optimizer_delta)
     branch_delta = (RENDER_PORT_GUARD - RENDER_PORT_LOAD) // 4
     struct.pack_into("<I", image, render_port, 0x14000000 | (branch_delta & 0x03FFFFFF))
     engine.write_bytes(image)

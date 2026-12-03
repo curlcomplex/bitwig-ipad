@@ -1,8 +1,8 @@
 #include "SignedDspRuntime.h"
 
 #include <algorithm>
-#include <atomic>
 #include <bit>
+#include <cinttypes>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -21,8 +21,6 @@ namespace {
 
 using Bytes = unsigned char;
 using Word = uint64_t;
-
-std::atomic<BWDspFirHelper> signedFirHelper{nullptr};
 
 template <class T> T read(const Bytes *address) {
     T value;
@@ -47,6 +45,7 @@ struct Type {
     unsigned bits = 0;
     Type *element = nullptr;
     size_t count = 0;
+    bool packed = false;
     std::vector<Type *> fields;
     std::vector<size_t> offsets;
 
@@ -54,6 +53,20 @@ struct Type {
     size_t lanes() const { return kind == Kind::Vector ? count : 1; }
     const Type *scalar() const { return kind == Kind::Vector ? element : this; }
 };
+
+void layoutStruct(Type &type) {
+    type.size = 0;
+    type.alignment = 1;
+    type.offsets.clear();
+    for (const auto *field : type.fields) {
+        const auto fieldAlignment = type.packed ? 1 : field->alignment;
+        type.size = aligned(type.size, fieldAlignment);
+        type.offsets.push_back(type.size);
+        type.size += aligned(field->size, field->alignment);
+        type.alignment = std::max(type.alignment, fieldAlignment);
+    }
+    type.size = aligned(type.size, type.alignment);
+}
 
 uint64_t intLoad(const Bytes *bytes, size_t size) {
     switch (size) {
@@ -96,7 +109,7 @@ struct Operand {
 enum class Op {
     Ret, Br, Switch, Phi, Alloca, Load, Store, Gep, Call, Copy, Elided,
     BrICmp, BrFCmp, LoadOffset, StoreOffset,
-    Add, Sub, Mul, SRem, And, Or, Xor, Shl, LShr, AShr,
+    Add, Sub, Mul, SDiv, SRem, And, Or, Xor, Shl, LShr, AShr,
     FAdd, FSub, FMul, FDiv, ICmp, FCmp, Select, Bitcast, PtrToInt,
     Trunc, ZExt, SExt, SIToFP, UIToFP, FPToSI, FPTrunc, FPExt,
     InsertElement, ExtractElement, ShuffleVector, InsertValue, ExtractValue,
@@ -122,8 +135,8 @@ struct Block {
 };
 
 enum class Builtin {
-    None, DebugAddr, Expect, IsFPClass, DebugString, DebugFloat, DebugDouble, DebugEndl,
-    Assertion, Rand, Atan, Fir,
+    None, DebugAddr, Expect, IsFPClass, DebugString, DebugInt, DebugFloat, DebugDouble, DebugEndl,
+    Assertion, Rand, Atan, Fir, ExternData,
     Abs, Min, Max, Cos, Sin, Pow, Exp, Exp2, Log, Log2, Log10, Sqrt, Floor,
     Ceil, Round, NearbyInt, CopySign,
 };
@@ -150,7 +163,6 @@ struct BWDspEntry {
 };
 
 struct BWDspProgram {
-    BWDspFirHelper firHelper = signedFirHelper.load(std::memory_order_acquire);
     std::deque<Type> types;
     std::unordered_map<std::string, Type *> namedTypes;
     std::unordered_map<Type *, Type *> pointers;
@@ -276,6 +288,7 @@ private:
         return std::string(name.substr(1));
     }
     void signature(bool defined);
+    void parseTypes(std::string_view source);
     void line();
     void instruction();
     void finish();
@@ -294,19 +307,14 @@ Type *Parser::named(std::string_view name, Kind kind, size_t size, size_t alignm
 
 Type *Parser::aggregate(std::string_view closing, bool packed) {
     auto *result = program.type(Kind::Struct, 0, 1);
+    result->packed = packed;
     if (!consume(closing)) {
         do {
-            auto *field = type();
-            const auto fieldAlignment = packed ? 1 : field->alignment;
-            result->size = aligned(result->size, fieldAlignment);
-            result->offsets.push_back(result->size);
-            result->fields.push_back(field);
-            result->size += aligned(field->size, field->alignment);
-            result->alignment = std::max(result->alignment, fieldAlignment);
+            result->fields.push_back(type());
         } while (consume(","));
         require(closing);
     }
-    result->size = aligned(result->size, result->alignment);
+    layoutStruct(*result);
     return result;
 }
 
@@ -483,7 +491,9 @@ Builtin identifyBuiltin(std::string_view name) {
     const std::pair<std::string_view, Builtin> table[] = {
         {"@nitro_assertion_failed", Builtin::Assertion}, {"@rand", Builtin::Rand},
         {"@nitro_cpp_atan_f64", Builtin::Atan}, {"@nitro_fir_lookup_mono", Builtin::Fir},
-        {"@nitro_dbg_print_string", Builtin::DebugString}, {"@nitro_dbg_print_float", Builtin::DebugFloat},
+        {"@nitro_extern_data", Builtin::ExternData},
+        {"@nitro_dbg_print_string", Builtin::DebugString}, {"@nitro_dbg_print_int", Builtin::DebugInt},
+        {"@nitro_dbg_print_float", Builtin::DebugFloat},
         {"@nitro_dbg_print_double", Builtin::DebugDouble}, {"@nitro_dbg_print_endl", Builtin::DebugEndl},
     };
     for (auto [spelling, builtin] : table) {
@@ -596,7 +606,8 @@ void Parser::instruction() {
     static const std::unordered_map<std::string_view, Op> names = {
         {"ret", Op::Ret}, {"br", Op::Br}, {"switch", Op::Switch}, {"phi", Op::Phi},
         {"alloca", Op::Alloca}, {"load", Op::Load}, {"store", Op::Store}, {"getelementptr", Op::Gep},
-        {"call", Op::Call}, {"add", Op::Add}, {"sub", Op::Sub}, {"mul", Op::Mul}, {"srem", Op::SRem},
+        {"call", Op::Call}, {"add", Op::Add}, {"sub", Op::Sub}, {"mul", Op::Mul},
+        {"sdiv", Op::SDiv}, {"srem", Op::SRem},
         {"and", Op::And}, {"or", Op::Or}, {"xor", Op::Xor}, {"shl", Op::Shl}, {"lshr", Op::LShr},
         {"ashr", Op::AShr}, {"fadd", Op::FAdd}, {"fsub", Op::FSub}, {"fmul", Op::FMul}, {"fdiv", Op::FDiv},
         {"icmp", Op::ICmp}, {"fcmp", Op::FCmp}, {"select", Op::Select}, {"bitcast", Op::Bitcast},
@@ -840,12 +851,9 @@ void Parser::line() {
     } else if (consume("declare")) {
         signature(false);
     } else if (peek().starts_with('%')) {
-        auto name = std::string(take());
+        take();
         require("=");
         require("type");
-        auto *definition = type();
-        auto *destination = named(name, Kind::Struct, 0, 1);
-        *destination = *definition;
     } else if (peek().starts_with('@')) {
         auto name = std::string(take());
         require("=");
@@ -1089,7 +1097,7 @@ void Parser::finish() {
                 if (target == program.functions.end())
                     fail("unknown function " + op.calleeName + " in " + name);
                 op.callee = target->second.get();
-                if (op.callee->builtin == Builtin::Fir && !program.firHelper)
+                if (op.callee->builtin == Builtin::Fir && !BWDspProgramHasFirHelper())
                     fail("required engine helper " + op.calleeName + " is unavailable");
                 if (op.callee->arguments.size() != op.operands.size() ||
                     op.callee->resultType->size != op.type->size)
@@ -1099,6 +1107,14 @@ void Parser::finish() {
                     const auto *expected = op.callee->arguments[index].type;
                     if (actual->kind != expected->kind || actual->size != expected->size)
                         fail("unsupported call argument for " + op.calleeName);
+                }
+                if (op.callee->builtin == Builtin::ExternData) {
+                    if (!BWDspProgramHasExternDataHelper())
+                        fail("required engine helper " + op.calleeName + " is unavailable");
+                    if (op.callee->resultType->kind != Kind::Pointer || op.operands.size() != 2 ||
+                        op.operands[0].type->kind != Kind::Pointer ||
+                        op.operands[1].type->kind != Kind::Int || op.operands[1].type->bits != 64)
+                        fail("unsupported call signature for " + op.calleeName);
                 }
                 op.calleeName.clear();
                 op.calleeName.shrink_to_fit();
@@ -1128,7 +1144,53 @@ void Parser::finish() {
     }
 }
 
+void Parser::parseTypes(std::string_view source) {
+    // Named Nitro structs can embed types whose definitions appear later.
+    while (!source.empty()) {
+        const auto end = source.find('\n');
+        const auto record = source.substr(0, end);
+        const auto start = record.find_first_not_of(" \t\r");
+        if (start != std::string_view::npos && record[start] == '%' && record.find("type") != std::string_view::npos) {
+            tokens = lex(record);
+            position = 0;
+            const auto name = take();
+            if (consume("=") && consume("type")) {
+                auto *definition = type();
+                *named(name, Kind::Struct, 0, 1) = *definition;
+            }
+        }
+        if (end == std::string_view::npos)
+            break;
+        source.remove_prefix(end + 1);
+    }
+
+    std::unordered_map<Type *, bool> complete;
+    auto layout = [&](auto &recurse, Type *type) -> void {
+        if (type->kind != Kind::Struct && type->kind != Kind::Array)
+            return;
+        const auto [entry, inserted] = complete.try_emplace(type, false);
+        if (!inserted) {
+            if (!entry->second)
+                fail("recursive by-value type");
+            return;
+        }
+        if (type->kind == Kind::Struct) {
+            for (auto *field : type->fields)
+                recurse(recurse, field);
+            layoutStruct(*type);
+        } else {
+            recurse(recurse, type->element);
+            type->size = type->count * type->stride();
+            type->alignment = type->element->alignment;
+        }
+        complete.at(type) = true;
+    };
+    for (const auto &[name, type] : program.namedTypes)
+        layout(layout, type);
+}
+
 void Parser::parse(std::string_view source) {
+    parseTypes(source);
     size_t lineNumber = 1;
     while (!source.empty()) {
         const auto end = source.find('\n');
@@ -1312,6 +1374,9 @@ bool builtin(const BWDspEntry &function, const std::vector<Operand> &args,
     case Builtin::DebugString:
         std::fputs(read<const char *>(a), stderr);
         return true;
+    case Builtin::DebugInt:
+        std::fprintf(stderr, "%" PRId64, signedValue(intLoad(a, args[0].type->size), args[0].type->bits));
+        return true;
     case Builtin::DebugFloat:
         std::fprintf(stderr, "%g", static_cast<double>(read<float>(a)));
         return true;
@@ -1324,8 +1389,11 @@ bool builtin(const BWDspEntry &function, const std::vector<Operand> &args,
     case Builtin::Assertion:
         return false;
     case Builtin::Fir:
-        write(result, function.program->firHelper(read<int32_t>(a), read<float *>(b),
-                                                 read<int32_t>(args[2].data(frame))));
+        write(result, nitro_fir_lookup_mono(read<int32_t>(a), read<float *>(b),
+                                            read<int32_t>(args[2].data(frame))));
+        return true;
+    case Builtin::ExternData:
+        write(result, nitro_extern_data(read<const void *>(a), read<uint64_t>(b)));
         return true;
     case Builtin::None:
         return false;
@@ -1466,6 +1534,7 @@ bool run(const BWDspEntry &entry, const Bytes *argumentFrame, const std::vector<
             case Op::Add:
             case Op::Sub:
             case Op::Mul:
+            case Op::SDiv:
             case Op::SRem:
             case Op::And:
             case Op::Or:
@@ -1489,6 +1558,15 @@ bool run(const BWDspEntry &entry, const Bytes *argumentFrame, const std::vector<
                     case Op::Shl: value = left << (right & 63); break;
                     case Op::LShr: value = left >> (right & 63); break;
                     case Op::AShr: value = signedValue(left, bits) >> (right & 63); break;
+                    case Op::SDiv: {
+                        auto dividend = signedValue(left, bits);
+                        auto divisor = signedValue(right, bits);
+                        auto minimum = std::numeric_limits<int64_t>::min() >> (64 - bits);
+                        // Keep undefined LLVM division inputs from trapping the engine.
+                        if (divisor != 0 && !(dividend == minimum && divisor == -1))
+                            value = dividend / divisor;
+                        break;
+                    }
                     case Op::SRem: {
                         auto divisor = signedValue(right, bits);
                         value = divisor == 0 || divisor == -1 ? 0 : signedValue(left, bits) % divisor;
@@ -1636,14 +1714,6 @@ char abiType(const Type &type) {
 }
 
 } // namespace
-
-bool BWDspProgramRegisterFirHelper(BWDspFirHelper helper) {
-    if (!helper)
-        return false;
-    BWDspFirHelper expected = nullptr;
-    return signedFirHelper.compare_exchange_strong(expected, helper, std::memory_order_release,
-                                                   std::memory_order_relaxed) || expected == helper;
-}
 
 BWDspProgram *BWDspProgramCreate(const void *ir, size_t ir_size, char *error, size_t error_size) {
     try {

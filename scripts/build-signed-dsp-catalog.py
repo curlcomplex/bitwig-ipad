@@ -16,7 +16,7 @@ SYMBOL_FIELDS = {
     'sizeof', 'process', 'reset', 'init_value_outports', 'static_init', 'static_deinit',
 }
 REQUIRED_FIELDS = {'ctor', 'dtor', 'sizeof', 'process'}
-UNAVAILABLE_NITRO_HELPERS = {'_nitro_fir_lookup_mono', '_nitro_cpp_atan_f64'}
+UNAVAILABLE_NITRO_HELPERS = {'_nitro_cpp_atan_f64'}
 NAME = r'[-A-Za-z$._][-A-Za-z$._0-9]*'
 FUNCTION = re.compile(r'^define\s+[^@\n]+@(' + NAME + r')\(', re.MULTILINE)
 GLOBAL = re.compile(r'^@(' + NAME + r')\s*=', re.MULTILINE)
@@ -166,7 +166,11 @@ def build_catalog(manifest, output, sdk, target, *, omit_unavailable_nitro=False
         run(clang + ['-c', '-O2', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'native'),
                      str(index_source), '-o', str(index_object)], 'Catalog compilation failed')
         objects.insert(0, str(index_object))
-        run(clang + ['-dynamiclib', '-Wl,-undefined,error', *objects, '-o', str(work / 'link-check.dylib')],
+        engine_helpers = work / 'SignedDspEngineHelpers.o'
+        run(clang + ['-c', '-O2', str(ROOT / 'native/SignedDspEngineHelpers.c'), '-o', str(engine_helpers)],
+            'Catalog engine helper compilation failed')
+        run(clang + ['-dynamiclib', '-Wl,-undefined,error', *objects, str(engine_helpers),
+                     '-o', str(work / 'link-check.dylib')],
             'Catalog link check failed (every DSP dependency must resolve at build time)')
         archive = work / 'catalog.a'
         run(['xcrun', '--sdk', sdk, 'libtool', '-static', '-o', str(archive), *objects],
@@ -182,7 +186,7 @@ def main():
     parser.add_argument('--sdk', default='iphoneos')
     parser.add_argument('--target', default='arm64-apple-ios17.0')
     parser.add_argument('--omit-unavailable-nitro', action='store_true',
-                        help='Skip entries that require the two unavailable Nitro helpers')
+                        help='Skip entries that require unavailable Nitro helpers')
     args = parser.parse_args()
     try:
         build_catalog(args.manifest, args.output_archive, args.sdk, args.target,

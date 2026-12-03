@@ -132,10 +132,12 @@ run(*CC,'-fobjc-arc','-dynamiclib',*posix_sources,'-framework','Foundation','-Wl
 if args.signed_dsp_catalog:
     runtime = BUILD/'SignedDspRuntime.o'
     callbacks = BUILD/'SignedDspRuntimeBridge.o'
+    engine_helpers = BUILD/'SignedDspEngineHelpers.o'
     run(*CC, '-O3', '-std=c++20', '-x', 'c++', '-c', ROOT/'native/SignedDspRuntime.txt', '-o', runtime)
     run(*CC, '-O3', '-c', ROOT/'native/SignedDspRuntimeBridge.c', '-o', callbacks)
+    run(*CC, '-O3', '-c', ROOT/'native/SignedDspEngineHelpers.c', '-o', engine_helpers)
     run(*CC, '-DBW_LIVE_GRID_DSP=1', '-fobjc-arc', '-dynamiclib',
-        ROOT/'native/SignedDspCatalogBridge.m', runtime, callbacks, '-lc++',
+        ROOT/'native/SignedDspCatalogBridge.m', runtime, callbacks, engine_helpers, '-lc++',
         '-framework', 'Foundation', '-Xlinker', '-force_load', '-Xlinker', args.signed_dsp_catalog,
         '-install_name', '@rpath/libBitwigSignedDsp.dylib', '-o', LIB/'libBitwigSignedDsp.dylib')
 compat=LIB/'libBitwigUIKit.dylib'

@@ -20,6 +20,7 @@ def main():
         for filename, flags in (
             (native / 'SignedDspRuntime.txt', ['-std=c++20', '-x', 'c++']),
             (native / 'SignedDspRuntimeBridge.c', []),
+            (native / 'SignedDspEngineHelpers.c', []),
             (native / 'SignedDspCatalogBridge.m', ['-fobjc-arc', '-DBW_LIVE_GRID_DSP=1']),
             (source / 'VerifySignedDspRuntime.c', []),
         ):
