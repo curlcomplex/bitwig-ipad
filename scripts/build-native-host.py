@@ -264,11 +264,15 @@ if bitwig.version == '6.1.10' or (args.device and bitwig.version == '6.1.7'):
 if managed_plugin_refresh:
     jdk_bin = Path(jni_headers[0]).parent/'bin'
     with tempfile.TemporaryDirectory(dir=BUILD) as scratch:
-        classes = Path(scratch)
+        classes = Path(scratch)/'classes'
+        classes.mkdir()
         classpath = ':'.join(str(APP/name) for name in ('bitwig.jar', 'libs.jar'))
-        run(jdk_bin/'javac', '--release', '25', '-cp', classpath, '-d', classes,
-            ROOT/'probe/plugin-files/ManagedPluginRefresh.java',
-            ROOT/'probe/plugin-files'/bitwig.version/'PluginRefreshAccess.java')
+        refresh_sources = ROOT/'probe/plugin-files'
+        source = refresh_sources/'ManagedPluginRefresh.java'
+        if bitwig.version == '6.1.10':
+            source = Path(shutil.copy2(source, scratch))
+            run('patch', '-fs', '-F', '0', source, refresh_sources/'ManagedPluginRefresh-6.1.10.patch')
+        run(jdk_bin/'javac', '--release', '25', '-cp', classpath, '-d', classes, source)
         run(jdk_bin/'jar', '--create', '--file', APP/'ManagedPluginRefresh.jar', '-C', classes, '.')
 if args.grid_rate_overlay:
     with tempfile.TemporaryDirectory(dir=BUILD) as scratch:
