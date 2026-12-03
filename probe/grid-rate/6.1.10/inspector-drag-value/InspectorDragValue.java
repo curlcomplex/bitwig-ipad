@@ -3,12 +3,19 @@ final class InspectorDragValue {
     private static native void show(String value, long eventTime);
 
     static void update(dtg drag, dLb event) {
-        dws field = drag.jQ_();
-        if (!(drag instanceof dPo || drag instanceof dOT) || !(field instanceof dPb number)) return;
+        if (drag instanceof dPo || drag instanceof dOT) showField(drag.jQ_(), event.KvU());
+    }
+
+    static void updateDirect(dwi drag, dLh event) {
+        if (drag instanceof dPp || drag instanceof dOS) showField(drag.jQ_(), event.KvU());
+    }
+
+    private static void showField(dws field, long eventTime) {
+        if (!(field instanceof dPb number)) return;
         for (dws parent = field.alq(); parent != null; parent = parent.alq()) {
-            if (parent instanceof aML) {
+            if (parent instanceof aYS) {
                 String value = text(number);
-                if (value != null && !value.isBlank()) show(value.strip(), event.KvU());
+                if (value != null && !value.isBlank()) show(value.strip(), eventTime);
                 return;
             }
         }

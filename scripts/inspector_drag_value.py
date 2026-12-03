@@ -24,11 +24,12 @@ def prepare_inspector_drag_value(java_dir, output, jdk_bin):
                         SOURCES / 'InspectorDragValue.java', SOURCES / 'PatchInspectorDragValue.java'],
                        check=True)
         with ZipFile(stock) as archive:
-            (work / 'dtg.stock').write_bytes(archive.read('dtg.class'))
+            for name in ('dtg', 'dqv'):
+                (work / f'{name}.stock').write_bytes(archive.read(f'{name}.class'))
         subprocess.run([jdk_bin / 'java', '-cp', f'{work}:{classpath}', 'PatchInspectorDragValue',
-                        work / 'dtg.stock', work / 'dtg.class'], check=True)
+                        work], check=True)
         with ZipFile(output, 'w', compression=ZIP_DEFLATED) as archive:
-            for entry in ('dtg.class', 'InspectorDragValue.class'):
+            for entry in ('dtg.class', 'dqv.class', 'InspectorDragValue.class'):
                 archive.write(work / entry, entry)
 
 
