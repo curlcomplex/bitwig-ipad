@@ -26,7 +26,7 @@ parser.add_argument('--embedded-engine',action='store_true',help='Include the ad
 parser.add_argument('--stock-engine-debug', action='store_true',
                     help='Debug the embedded engine in Xcode using the original LLVM allocator')
 parser.add_argument('--grid-rate-overlay', action='store_true',
-                    help='Stage the local Bitwig 6.1.7 Grid rate development classes')
+                    help='Stage the local Bitwig 6.1.7 or 6.1.10 Grid rate development classes')
 parser.add_argument('--independent-plugins', action='store_true', help='Include plug-in runtime support and import prepared folders on iPad')
 parser.add_argument('--surge-clap', type=Path, help='Include the supported local Surge XT 1.3.4 desktop CLAP')
 parser.add_argument('--surge-editor-clap-include', type=Path, help='Enable the experimental Surge editor using the official CLAP SDK include directory')
@@ -36,8 +36,8 @@ parser.add_argument('--nam-vst3', type=Path, help='Include the supported local N
 parser.add_argument('--fabfilter-clap', type=Path, action='append', default=[],
                     help='Include a supported FabFilter desktop CLAP bundle (repeatable)')
 bitwig=BitwigSource(parser);args=bitwig.args
-if args.grid_rate_overlay and not (args.device and args.embedded_engine and bitwig.version == '6.1.7'):
-    parser.error('--grid-rate-overlay requires Bitwig 6.1.7 with --device and --embedded-engine')
+if args.grid_rate_overlay and not (args.device and args.embedded_engine and bitwig.version in ('6.1.7', '6.1.10')):
+    parser.error('--grid-rate-overlay requires Bitwig 6.1.7 or 6.1.10 with --device and --embedded-engine')
 if args.fabfilter_clap and not (args.device and args.embedded_engine):
     parser.error('--fabfilter-clap requires --device and --embedded-engine')
 try:
