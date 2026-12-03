@@ -88,7 +88,7 @@ build_name = 'native-host-tunnel' if args.embedded_tunnel else 'native-host-devi
 if args.embedded_tunnel and not args.embedded_engine: build_name += '-no-engine'
 if args.embedded_engine and not args.embedded_tunnel: build_name += '-engine'
 if args.stock_engine_debug: build_name += '-stock-llvm'
-if args.signed_dsp_catalog: build_name += '-signed-dsp'
+if args.signed_dsp_catalog: build_name += '-signed-dsp-live-grid'
 if args.independent_plugins: build_name += '-independent-plugins'
 if args.grid_rate_overlay: build_name += '-grid-rate-overlay'
 if args.surge_clap: build_name += '-surge'
@@ -130,7 +130,12 @@ if not (args.stock_engine_debug or args.signed_dsp_catalog):
     posix_sources.append(ROOT/'native/compat/EngineJIT.m')
 run(*CC,'-fobjc-arc','-dynamiclib',*posix_sources,'-framework','Foundation','-Wl,-reexport-lSystem','-install_name','@rpath/libPosixBridge.dylib','-o',LIB/'libPosixBridge.dylib')
 if args.signed_dsp_catalog:
-    run(*CC, '-fobjc-arc', '-dynamiclib', ROOT/'native/SignedDspCatalogBridge.m',
+    runtime = BUILD/'SignedDspRuntime.o'
+    callbacks = BUILD/'SignedDspRuntimeBridge.o'
+    run(*CC, '-O3', '-std=c++20', '-x', 'c++', '-c', ROOT/'native/SignedDspRuntime.txt', '-o', runtime)
+    run(*CC, '-O3', '-c', ROOT/'native/SignedDspRuntimeBridge.c', '-o', callbacks)
+    run(*CC, '-DBW_LIVE_GRID_DSP=1', '-fobjc-arc', '-dynamiclib',
+        ROOT/'native/SignedDspCatalogBridge.m', runtime, callbacks, '-lc++',
         '-framework', 'Foundation', '-Xlinker', '-force_load', '-Xlinker', args.signed_dsp_catalog,
         '-install_name', '@rpath/libBitwigSignedDsp.dylib', '-o', LIB/'libBitwigSignedDsp.dylib')
 compat=LIB/'libBitwigUIKit.dylib'

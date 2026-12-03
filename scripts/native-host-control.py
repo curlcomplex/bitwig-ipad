@@ -12,7 +12,7 @@ from local_config import bundle_prefix
 
 root=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser(description=__doc__)
-parser.add_argument('action',choices=['inspect','click','engine'])
+parser.add_argument('action',choices=['inspect','click','right-click','engine'])
 parser.add_argument('--device-id',default=os.environ.get('BITWIG_DEVICE_ID'),help='Trusted iPad identifier, or BITWIG_DEVICE_ID')
 parser.add_argument('--simulator', help='Booted Simulator identifier for the local development host')
 parser.add_argument('--port',type=int,default=0)

@@ -2007,7 +2007,9 @@ void BWUIKitPollTestInput(void) {
                              @"frame":@[@(frame.origin.x), @(frame.origin.y), @(frame.size.width), @(frame.size.height)]}];
         if(window.uiWindow.isKeyWindow)target=window;
     }
-    if([command[@"action"] isEqual:@"click"]){
+    BOOL secondary = [command[@"action"] isEqual:@"right-click"];
+    BOOL click = secondary || [command[@"action"] isEqual:@"click"];
+    if(click){
         CGPoint point=CGPointMake([command[@"x"] doubleValue],[command[@"y"] doubleValue]);
         NSWindow *hit=nil;
         for(NSWindow *window in bitwigWindows){
@@ -2034,21 +2036,23 @@ void BWUIKitPollTestInput(void) {
             result[@"ok"]=@YES;
         }
     }
-    else if([command[@"action"] isEqual:@"click"]&&target&&[(target.title?:@"") isEqual:command[@"title"]]){
+    else if(click&&target&&[(target.title?:@"") isEqual:command[@"title"]]){
         CGPoint screen=CGPointMake([command[@"x"] doubleValue],[command[@"y"] doubleValue]);
         CGPoint point=[target.uiWindow convertPoint:screen fromWindow:nil];
         NSView *view=target.contentView;
-        if(CGRectContainsPoint(target.uiWindow.bounds,point)&&[view respondsToSelector:@selector(mouseDown:)]&&[view respondsToSelector:@selector(mouseUp:)]){
+        SEL downSelector = secondary ? @selector(rightMouseDown:) : @selector(mouseDown:);
+        SEL upSelector = secondary ? @selector(rightMouseUp:) : @selector(mouseUp:);
+        if(CGRectContainsPoint(target.uiWindow.bounds,point)&&[view respondsToSelector:downSelector]&&[view respondsToSelector:upSelector]){
             [view becomeFirstResponder];currentModifierFlags=0;
             NSEvent *event=[NSEvent new];event.window=target.uiWindow;event.locationInWindow=windowEventLocation(target.uiWindow,point);event.timestamp=NSProcessInfo.processInfo.systemUptime;event.clickCount=MAX(1,[command[@"count"] integerValue]);
             event.type=5;if([view respondsToSelector:@selector(mouseMoved:)])deliverEvent(view,@selector(mouseMoved:),event);
-            pressedMouseButtons=1;event.type=1;deliverEvent(view,@selector(mouseDown:),event);
+            pressedMouseButtons=secondary?2:1;event.type=secondary?3:1;event.buttonNumber=secondary?1:0;deliverEvent(view,downSelector,event);
             // Let the Java event loop observe the pressed state before release.
             // Keep distinct immutable event objects, as with real UIKit touches.
             NSTimeInterval hold=MAX(0.1,[command[@"hold"] doubleValue]);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(hold*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-                NSEvent *up=[NSEvent new];up.window=event.window;up.locationInWindow=event.locationInWindow;up.timestamp=NSProcessInfo.processInfo.systemUptime;up.clickCount=event.clickCount;up.type=2;
-                pressedMouseButtons=0;deliverEvent(view,@selector(mouseUp:),up);
+                NSEvent *up=[NSEvent new];up.window=event.window;up.locationInWindow=event.locationInWindow;up.timestamp=NSProcessInfo.processInfo.systemUptime;up.clickCount=event.clickCount;up.type=secondary?4:2;up.buttonNumber=event.buttonNumber;
+                pressedMouseButtons=0;deliverEvent(view,upSelector,up);
                 result[@"ok"]=@YES;
                 [[NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingPrettyPrinted error:nil] writeToFile:[documents stringByAppendingPathComponent:@"native-ui-result.json"] atomically:YES];
             });

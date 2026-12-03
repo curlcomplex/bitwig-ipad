@@ -48,7 +48,11 @@ python3 scripts/build-signed-dsp-catalog.py "$GRID_SCRATCH/catalog/manifest.json
 
 The catalog verifies the SHA-256 of each original IR file before compilation. It uses exact IR and callback matches, including the compiler's settings for rate, block size and routing.
 
-Add `--signed-dsp-catalog "$GRID_SCRATCH/catalog.a"` to the normal 6.1.10 device build with an embedded engine. The builder adapts only the pinned local engine copy before signing. It preserves stock processing metadata and supplies already-signed DSP callbacks at Nitro initialization. Any graph change that emits new compiler IR needs a newly built catalog entry. An absent entry returns the engine's compile failure.
+Add `--signed-dsp-catalog "$GRID_SCRATCH/catalog.a"` to the normal 6.1.10 device build with an embedded engine. The builder adapts the pinned local engine copy before signing. Known variants use the compiled catalog. When an edit or a configuration change produces a supported new variant, the engine interprets its Nitro IR through signed callbacks without a rebuild. A variant that uses unsupported IR or needs an unavailable native helper reports a DSP compile failure for that processor.
+
+The interpreter keeps each compiled variant and its callback bindings for the audio engine process lifetime. It admits up to 1,024 new variants per engine process. The catalog handles the normal factory workload and keeps those processors on native compiled code.
+
+On an Apple silicon Mac, `python3 tests/grid-rate/6.1.10/verify-signed-dsp-runtime.py` runs the signed callbacks with an empty catalog. The test compares four output samples and checks that a variant requiring an unregistered native dependency is rejected.
 
 For a development capture, add `--capture-signed-dsp-misses` to the same build. The engine extension writes the exact IR and its cache key into `Documents/SignedDspMisses`. Match the key against the corresponding serialized compiler cache entry to recover its callback metadata. The catalog build checks native dependencies at link time and reports unresolved symbols.
 
