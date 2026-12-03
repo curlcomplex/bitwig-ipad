@@ -4,7 +4,11 @@ This project runs Bitwig Studio’s original interface and audio engine on iPad.
 
 ## iPad compatibility
 
-Tested on **iPad mini (A17 Pro), iPadOS 26.6, Bitwig Studio 6.1.7**.
+**Bitwig Studio 6.1.10** runs on the iPad mini (A17 Pro). A saved Poly Grid project played through the built-in speaker at both 1× and 4×. The MPE keyboard opens from the same inset button in the bottom-right corner.
+
+On 6.1.10 the audio engine uses a catalog of DSP compiled on the Mac and signed with the app. A module or configuration outside that catalog needs another build. Changing the audio interface, sample rate or buffer size can require additional entries. See the [6.1.10 Grid and build guide](tests/grid-rate/README.md).
+
+The wider compatibility checks below used **6.1.7 on iPadOS 26.6**.
 
 | Area | What works on the iPad | Limits and requirements |
 | --- | --- | --- |
@@ -28,7 +32,7 @@ cd bitwig-ipad
 ```
 
 - Apple silicon Mac with Xcode, Python 3.10 or newer, and a macOS JDK for JNI headers (use JDK 25 or newer for the 6.1.7 plug-in and Grid options). Set `BITWIG_JDK_HOME` to choose the JDK explicitly.
-- A local ARM64 Bitwig Studio 6.1.7 app. The builders also accept 6.1.4.
+- A local ARM64 Bitwig Studio 6.1.10 or 6.1.7 app. The builders also accept 6.1.4.
 - A compatible iOS Java 25 runtime at `vendor/java25-ios` with `lib/`, `conf/`, and `release`. See [runtime sources and local inputs](https://github.com/curlcomplex/bitwig-ipad/blob/epic/6.1.7-multitouch/THIRD_PARTY.md).
 
 ```sh
@@ -53,7 +57,14 @@ Set the following environment variables for the same target across all build com
 ```sh
 python3 scripts/audit-native-port.py
 python3 scripts/build-native-engine-probe.py --device
+# 6.1.7
 python3 scripts/build-native-host.py --device --embedded-tunnel --embedded-engine
+
+# 6.1.10, using a local copy of Bitwig Studio 6.1.10
+python3 tests/grid-rate/6.1.10/build-factory-signed-dsp-catalog.py \
+  "$BITWIG_APP" "$PWD/build/grid-catalog"
+python3 scripts/build-native-host.py --device --embedded-tunnel --embedded-engine \
+  --grid-rate-overlay --signed-dsp-catalog "$PWD/build/grid-catalog/catalog-ios.a"
 ```
 
 Install the signed `.app` printed by the builder with Xcode’s Devices and Simulators window, or run `xcrun devicectl device install app --device <device-id> "/path/to/BitwigNativeHost.app"`. Copy your existing trusted developer pairing record to the installed app before opening it.
@@ -87,7 +98,7 @@ For local builds that bundle supported plug-ins inside the signed app, see the o
 
 ## Choose a Grid DSP rate
 
-For the exact Bitwig Studio 6.1.7 build, add `--grid-rate-overlay` to the iPad host build above. In the Poly Grid, FX Grid, or Note Grid device Inspector, **DSP rate** offers **1×** at the host sample rate and **4×** at the original rate. Each device saves its choice with the project and defaults to **4×**. Custom sources outside the supported profile keep the entire device at **4×**. Unmodified Bitwig opens the project at **4×** and drops the setting if it saves the project again.
+For the supported 6.1.7 and 6.1.10 builds, add `--grid-rate-overlay` to the iPad host build above. In the Poly Grid, FX Grid, or Note Grid device Inspector, **DSP rate** offers **1×** at the host sample rate and **4×** at the original rate. Each device saves its choice with the project and defaults to **4×**. Custom sources outside the supported profile keep the entire device at **4×**. Unmodified Bitwig opens the project at **4×** and drops the setting if it saves the project again.
 
 At **1×**, oscillators and nonlinear modules can alias more. Modules with their own HQ stages may still oversample. CPU usage depends on the patch. The [Grid setup guide](https://github.com/curlcomplex/bitwig-ipad/blob/epic/6.1.7-multitouch/tests/grid-rate/README.md) also covers macOS preparation with Patchbay. The desktop loader has been checked headlessly.
 

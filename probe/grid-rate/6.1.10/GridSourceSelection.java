@@ -248,6 +248,10 @@ public final class GridSourceSelection {
             setAdmission(owner,false,atom);
             return source;
         }
+        return oneXVariant(atom, source, rule);
+    }
+
+    static SEN oneXVariant(uVJ atom, SEN source, GridSourceProfile.Rule rule) {
         boolean builtinPulse = "grid/io/trigger_merge.nitro".equals(source.upb()) &&
             atom.Agu() != null && atom.Agu().cyM() > 2 && atom.Agu().PDZ(2) != null &&
             atom.Agu().PDZ(2).z31() instanceof unx precord && "TRIGGER_IN".equals(precord.upb());

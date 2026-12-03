@@ -82,7 +82,10 @@ import AVFAudio
                 guard let identifier else {active=nil;started(0);return}
                 let pid=request.pid(identifier);currentPID=pid
                 processStarted(pid)
-                #if BW_STOCK_ENGINE_DEBUG
+                #if BW_SIGNED_DSP
+                record(["phase":"starting with signed DSP catalog","pid":pid,"arguments":arguments])
+                started(pid)
+                #elseif BW_STOCK_ENGINE_DEBUG
                 record(["phase":"starting with stock LLVM allocator","pid":pid,"arguments":arguments])
                 started(pid)
                 #else

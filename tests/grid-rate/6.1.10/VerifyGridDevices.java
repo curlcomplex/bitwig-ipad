@@ -14,9 +14,17 @@ final class VerifyGridDevices {
     public static void main(String[] args) throws Exception {
         Path library = Path.of(args[0], "Contents", "Resources", "Library");
         Path scratch = Path.of(args[1]);
+        prepareModel(scratch, 48000, 256);
+        verifyDevices(library);
+        extractClockQuantize(library, scratch);
+        oqb.PDZ();
+        System.exit(0);
+    }
+
+    static void prepareModel(Path scratch, int sampleRate, int blockSize) {
         var schema = alb.sxw();
         jkG.sxw(schema);
-        oqb.sxw(new oqb(48000, 256));
+        oqb.sxw(new oqb(sampleRate, blockSize));
 
         // The stock file readers need a locale and a cache path even when run
         // without the app. A call outside this narrow fixture fails the test.
@@ -28,7 +36,9 @@ final class VerifyGridDevices {
                 case "HBK" -> Locale.ROOT;
                 default -> throw new UnsupportedOperationException(method.toString());
             }));
+    }
 
+    static void verifyDevices(Path library) throws Exception {
         for (String name : new String[]{"Poly Grid", "FX Grid", "Note Grid"}) {
             File file = library.resolve("devices").resolve(name + ".bwdevice").toFile();
             var owner = OnC.sxw((VyR) jkG.upb().sxw(file));
@@ -36,9 +46,6 @@ final class VerifyGridDevices {
                 throw new AssertionError("Stock device did not qualify: " + name);
             System.out.println("Stock device qualified: " + name);
         }
-        extractClockQuantize(library, scratch);
-        oqb.PDZ();
-        System.exit(0);
     }
 
     private static void extractClockQuantize(Path library, Path scratch) throws Exception {

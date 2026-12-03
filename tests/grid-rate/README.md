@@ -28,6 +28,30 @@ grid_java -cp "$overlay_cp" GridCacheProof "$GRID_SCRATCH" "$GRID_SCRATCH/clock-
 
 To test an older factory input, pass the original 6.1.7 installation to `VerifyGridDevices` and use a separate scratch directory. Keep the 6.1.10 compiler, overlay and installation root in that invocation and the subsequent source and cache checks.
 
+### Try the signed catalog in the iPad engine
+
+On an Apple silicon Mac with Xcode and a Java 25 or later JDK, build a catalog from a local stock app.
+
+```sh
+python3 tests/grid-rate/6.1.10/build-factory-signed-dsp-catalog.py \
+  "$BITWIG_APP" "$GRID_SCRATCH"
+```
+
+The factory build includes 1× and 4× at the default compiler configurations of 48 kHz/560, 48 kHz/256 and 44.1 kHz/256. Use `--configuration SAMPLE_RATE BLOCK_SIZE` to choose contexts, and add `--device-cache "$NITRO_CACHE"` to include entries captured from the target iPad. The headless loader omits the two CV Pitch I/O modules that require live hardware. Comb and Drunk Fold variants that need unlinked Nitro helpers are omitted with their symbol names reported.
+
+To build only from a device cache, copy the exact 6.1.10 Nitro directory and its partition version files to an ignored local build directory.
+
+```sh
+python3 scripts/export-signed-dsp-catalog.py "$NITRO_CACHE" "$GRID_SCRATCH/catalog"
+python3 scripts/build-signed-dsp-catalog.py "$GRID_SCRATCH/catalog/manifest.json" "$GRID_SCRATCH/catalog.a"
+```
+
+The catalog verifies the SHA-256 of each original IR file before compilation. It uses exact IR and callback matches, including the compiler's settings for rate, block size and routing.
+
+Add `--signed-dsp-catalog "$GRID_SCRATCH/catalog.a"` to the normal 6.1.10 device build with an embedded engine. The builder adapts only the pinned local engine copy before signing. It preserves stock processing metadata and supplies already-signed DSP callbacks at Nitro initialization. Any graph change that emits new compiler IR needs a newly built catalog entry. An absent entry returns the engine's compile failure.
+
+For a development capture, add `--capture-signed-dsp-misses` to the same build. The engine extension writes the exact IR and its cache key into `Documents/SignedDspMisses`. Match the key against the corresponding serialized compiler cache entry to recover its callback metadata. The catalog build checks native dependencies at link time and reports unresolved symbols.
+
 ## Bitwig Studio 6.1.7
 
 Use a Java 25 or later JDK. Supply `BITWIG_APP` as the original app bundle path and `GRID_SCRATCH` as a fresh writable directory under the ignored local build tree. Copy no Bitwig input, extracted class, compiled IR, or test output into the source tree.
