@@ -16,7 +16,7 @@ final class GridCarrierProof {
 
     private static Object get(Object node, String owner, String name) throws ReflectiveOperationException {
         Class<?> type = Class.forName("com.bitwig.nitro." + owner);
-        Field field = type.getDeclaredField(name);
+        Field field = type.getDeclaredField(GridNitroAbi.symbol(name));
         field.setAccessible(true);
         return field.get(node);
     }
@@ -36,7 +36,7 @@ final class GridCarrierProof {
         for (Object declaration : declarations) {
             switch (kind(declaration)) {
                 case "PortDeclaration" -> {
-                    String name = (String)declaration.getClass().getMethod("scr").invoke(declaration);
+                    String name = (String)declaration.getClass().getMethod(GridNitroAbi.symbol("scr")).invoke(declaration);
                     Object port = get(declaration,"PortDeclaration","tWW");
                     switch (kind(port)) {
                         case "InputAudioPortType", "OutputAudioPortType" -> {

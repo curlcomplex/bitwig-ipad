@@ -1,6 +1,5 @@
 import com.bitwig.nitro.ConstantDeclaration;
 import com.bitwig.nitro.NitroFile;
-import com.bitwig.nitro.QxI;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
@@ -23,15 +22,15 @@ final class GridVariantAst {
         return carrier(pair) + "out = carrier;";
     }
     private static Class<?> type(String name) throws ReflectiveOperationException {
-        return Class.forName(PREFIX + name);
+        return Class.forName(PREFIX + GridNitroAbi.symbol(name));
     }
     private static Field field(Class<?> owner, String name) throws ReflectiveOperationException {
-        Field f = owner.getDeclaredField(name);
+        Field f = owner.getDeclaredField(GridNitroAbi.symbol(name));
         f.setAccessible(true);
         return f;
     }
     private static String name(Object declaration) throws ReflectiveOperationException {
-        var getter = declaration.getClass().getMethod("scr");
+        var getter = declaration.getClass().getMethod(GridNitroAbi.symbol("scr"));
         getter.setAccessible(true);
         return (String) getter.invoke(declaration);
     }
@@ -49,9 +48,9 @@ final class GridVariantAst {
         return matches.get(0);
     }
     private static List<Object> fragment(String source) throws ReflectiveOperationException {
-        NitroFile ast = NitroFile.beI(("component PrivateFixture { " + source + " }")
+        NitroFile ast = GridNitroAbi.parse(("component PrivateFixture { " + source + " }")
             .getBytes(StandardCharsets.UTF_8), "private-grid-1x");
-        return children(ast.ymo());
+        return children(GridNitroAbi.root(ast));
     }
     private static void replaceProcess(List<Object> declarations, String body) throws ReflectiveOperationException {
         Object old = find(declarations,"ProcessBlockDeclaration",null);
@@ -65,7 +64,7 @@ final class GridVariantAst {
 
     static NitroFile apply(NitroFile stock, boolean builtinPulse) {
         try {
-            Object root = stock.ymo();
+            Object root = GridNitroAbi.root(stock);
             List<Object> declarations = children(root);
             switch (name(root)) {
             case "upsampler" -> replaceProcess(declarations, "f32<2> sample = in; " + outputCarrier("sample"));
@@ -153,7 +152,7 @@ final class GridVariantAst {
             }
             return stock;
         } catch (ReflectiveOperationException error) {
-            throw new IllegalStateException("The exact 6.1.7 AST contract changed",error);
+            throw new IllegalStateException("The stock Grid AST contract changed",error);
         }
     }
 
@@ -1148,7 +1147,7 @@ final class GridVariantAst {
         Object host = constructor.newInstance("GridHostSemiToG",field(structure,"Anf").get(original));
         @SuppressWarnings("unchecked")
         List<Object> fileDeclarations = (List<Object>)field(NitroFile.class,"unz").get(stock);
-        fileDeclarations.add(fileDeclarations.indexOf(stock.ymo()),host);
+        fileDeclarations.add(fileDeclarations.indexOf(GridNitroAbi.root(stock)),host);
         Object old = find(declarations,"VariableDeclaration","semiToG");
         Object next = find(fragment("GridHostSemiToG semiToG;"),"VariableDeclaration","semiToG");
         declarations.set(declarations.indexOf(old),next);
@@ -1156,11 +1155,11 @@ final class GridVariantAst {
 
     private static NitroFile exactStockLibrary(String resource,String expectedDigest) {
         try {
-            byte[] bytes = QxI.Gef().kwH(UhI.beI(resource));
+            byte[] bytes = GridNitroAbi.library(resource);
             String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-            if (!digest.equals(expectedDigest))
+            if (!digest.equals(GridNitroAbi.libraryDigest(resource, expectedDigest)))
                 throw new IllegalStateException("Unexpected stock Grid library " + resource);
-            return NitroFile.beI(NitroFile.Gef,bytes);
+            return GridNitroAbi.parseLibrary(bytes);
         } catch (NoSuchAlgorithmException error) {
             throw new IllegalStateException("Cannot load stock Grid library " + resource,error);
         }
@@ -1248,7 +1247,7 @@ final class GridVariantAst {
         Object host = constructor.newInstance("GridHostFilterFlavor",field(structure,"Anf").get(original));
         @SuppressWarnings("unchecked")
         List<Object> fileDeclarations = (List<Object>)field(NitroFile.class,"unz").get(stock);
-        fileDeclarations.add(fileDeclarations.indexOf(stock.ymo()),host);
+        fileDeclarations.add(fileDeclarations.indexOf(GridNitroAbi.root(stock)),host);
         Object old = find(declarations,"VariableDeclaration","flavor");
         Object next = find(fragment("GridHostFilterFlavor flavor;"),"VariableDeclaration","flavor");
         declarations.set(declarations.indexOf(old),next);
@@ -1385,7 +1384,7 @@ final class GridVariantAst {
         Object host = constructor.newInstance(hostFlavor,members);
         @SuppressWarnings("unchecked")
         List<Object> file = (List<Object>)field(NitroFile.class,"unz").get(stock);
-        file.add(file.indexOf(stock.ymo()),host);
+        file.add(file.indexOf(GridNitroAbi.root(stock)),host);
         Object previous = find(declarations,"VariableDeclaration",instance);
         Object replacement = find(fragment(hostFlavor + " " + instance + ";"),"VariableDeclaration",instance);
         declarations.set(declarations.indexOf(previous),replacement);
@@ -1393,7 +1392,7 @@ final class GridVariantAst {
 
     static boolean isFourTimesProperty(ConstantDeclaration property) {
         try {
-            return literal(property.Gef()) == 4;
+            return literal(GridNitroAbi.constantValue(property)) == 4;
         } catch (ReflectiveOperationException error) {
             throw new IllegalStateException("Cannot read exact modulation FX multiplier",error);
         }
@@ -1562,7 +1561,7 @@ final class GridVariantAst {
         var templateConstructor = templateType.getDeclaredConstructor(List.class,type("Declaration"));
         templateConstructor.setAccessible(true);
         Object specialized = templateConstructor.newInstance(field(templateType,"Gef").get(template),host);
-        globals.add(globals.indexOf(stock.ymo()),specialized);
+        globals.add(globals.indexOf(GridNitroAbi.root(stock)),specialized);
         Object previous = find(declarations,"VariableDeclaration","shifter");
         Object replacement = find(fragment("GridHostBodeShifter!<BASE_SAMPLERATE, SAMPLE_RATE, " +
             "DLY_LENGTH, DLY_FADE> shifter;"),"VariableDeclaration","shifter");
@@ -1956,8 +1955,8 @@ final class GridVariantAst {
     }
     private static String print(Object node) throws ReflectiveOperationException {
         var writer = new java.io.StringWriter();
-        var printer = Class.forName("com.bitwig.base.io.vQq");
-        var print = node.getClass().getMethod("beI",printer);
+        var printer = Class.forName(GridNitroAbi.printerClass());
+        var print = node.getClass().getMethod(GridNitroAbi.symbol("beI"),printer);
         print.setAccessible(true);
         print.invoke(node,printer.getConstructor(java.io.Writer.class).newInstance(writer));
         return writer.toString();
