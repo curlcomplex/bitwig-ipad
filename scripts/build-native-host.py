@@ -245,8 +245,8 @@ if args.embedded_engine:
         if not helper_path.is_symlink(): helper_path.symlink_to('../../../../../../Frameworks/BitwigPluginHost.bundle')
 for name in ['bitwig.jar','libs.jar']: shutil.copy2(SOURCE/'Java'/name,APP/name)
 status_row_inset = False
-if args.device and bitwig.version == '6.1.7':
-    status_row_inset = prepare_status_row_inset(APP/'bitwig.jar', APP/'StatusRowInset.jar')
+if bitwig.version == '6.1.10' or (args.device and bitwig.version == '6.1.7'):
+    status_row_inset = prepare_status_row_inset(APP/'bitwig.jar', APP/'StatusRowInset.jar', bitwig.version)
     if not status_row_inset:
         print('Stock status-row layout differs; keeping its original margins')
 if managed_plugin_refresh:
@@ -424,7 +424,8 @@ PYSIGN'''
     run('xcodebuild','-project',BUILD/'BitwigNativeHost.xcodeproj','-scheme','BitwigNativeHost','-configuration','Debug','-sdk','iphoneos','-destination','generic/platform=iOS','-derivedDataPath',BUILD/'DerivedData','-jobs','4','-allowProvisioningUpdates','build')
     print(BUILD/'DerivedData/Build/Products/Debug-iphoneos/BitwigNativeHost.app')
     raise SystemExit(0)
-run(*CC,'-fobjc-arc','-DFULL_BITWIG_HOST',*[f'-I{path}' for path in jni_headers],'-framework','UIKit','-framework','Foundation','-framework','QuartzCore','-Wl,-rpath,@executable_path/Frameworks',ROOT/'probe/native-java.m','-o',APP/'BitwigNativeHost')
+java_defines = ['-DBW_STATUS_ROW_INSET=1'] if status_row_inset else []
+run(*CC,'-fobjc-arc','-DFULL_BITWIG_HOST',*java_defines,*[f'-I{path}' for path in jni_headers],'-framework','UIKit','-framework','Foundation','-framework','QuartzCore','-Wl,-rpath,@executable_path/Frameworks',ROOT/'probe/native-java.m','-o',APP/'BitwigNativeHost')
 run('codesign','--force','--sign','-',APP)
 if args.run:
     subprocess.run(['xcrun','simctl','terminate',simulator,info['CFBundleIdentifier']],capture_output=True)
