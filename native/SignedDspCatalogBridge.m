@@ -1,6 +1,9 @@
 #import <Foundation/Foundation.h>
 #import <CommonCrypto/CommonDigest.h>
 #include "SignedDspCatalog.h"
+#if BW_LIVE_GRID_DSP
+#include "SignedDspRuntimeBridge.h"
+#endif
 
 _Static_assert(sizeof(BWSignedDspSymbols) == 0x68, "Signed dispatch descriptor size changed");
 _Static_assert(offsetof(BWSignedDspSymbols, sizeof_) == 0x38, "Signed dispatch size field changed");
@@ -15,6 +18,19 @@ const BWSignedDspSymbols *BWSignedDspLookupForEngine(
         cacheKey = "";
         cacheKeySize = 0;
     }
+#if BW_LIVE_GRID_DSP
+    if (!processor) {
+        char reason[256] = {0};
+        processor = BWSignedDspRuntimeLookup(ir, irSize, reason, sizeof(reason));
+        if (processor) {
+            fprintf(stderr, "Signed DSP interpreter ready: cache=%.*s\n",
+                    (int)MIN(cacheKeySize, 64), cacheKey);
+            return processor;
+        }
+        fprintf(stderr, "Signed DSP interpreter unavailable: cache=%.*s reason=%s\n",
+                (int)MIN(cacheKeySize, 64), cacheKey, reason);
+    }
+#endif
     const char *outputPath = getenv("BW_SIGNED_DSP_CAPTURE_DIR");
     if (outputPath && !processor) {
         @autoreleasepool {

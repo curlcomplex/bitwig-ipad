@@ -8,6 +8,8 @@ from pathlib import Path
 
 DISPATCH_START = 0x102784CD8
 DISPATCH_END = 0x102784F24
+RENDER_PORT_LOAD = 0x101BB3F58
+RENDER_PORT_GUARD = DISPATCH_START + 0x200
 ENGINE_TEXT_SHA256 = "7d8cab29fcdfa3e92a664ac79bf65ed0b65fca41b38d0b661311ef1b2a42961d"
 DISPATCH_SHA256 = "1fe4c762e74ed479afcada288bfd8d32e569e86475e70186f4d58f180613f056"
 
@@ -45,8 +47,11 @@ def install_signed_dsp_dispatch(engine, source):
 
     start = offset + DISPATCH_START - address
     end = offset + DISPATCH_END - address
+    render_port = offset + RENDER_PORT_LOAD - address
     if hashlib.sha256(image[start:end]).hexdigest() != DISPATCH_SHA256:
         raise ValueError("Stock Nitro dispatch bytes differ from the expected layout")
+    if struct.unpack_from("<I", image, render_port)[0] != 0xF9400100:
+        raise ValueError("Stock render-port load differs from the expected layout")
 
     with tempfile.TemporaryDirectory(prefix="signed-dsp-dispatch-") as directory:
         obj = Path(directory) / "dispatch.o"
@@ -59,8 +64,10 @@ def install_signed_dsp_dispatch(engine, source):
         code = code_image[code_offset:code_offset + code_size]
 
     # The body uses fixed page-relative addresses and must fit on this page.
-    if not code or len(code) > end - start or (DISPATCH_START & 0xFFF) + len(code) > 4096:
+    if not 0x200 < len(code) <= end - start or (DISPATCH_START & 0xFFF) + len(code) > 4096:
         raise ValueError("Signed DSP dispatch exceeds its pinned instruction range")
     nop = struct.pack("<I", 0xD503201F)
     image[start:end] = code + nop * ((end - start - len(code)) // 4)
+    branch_delta = (RENDER_PORT_GUARD - RENDER_PORT_LOAD) // 4
+    struct.pack_into("<I", image, render_port, 0x14000000 | (branch_delta & 0x03FFFFFF))
     engine.write_bytes(image)

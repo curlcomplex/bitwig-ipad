@@ -1,3 +1,6 @@
+#if BW_SIGNED_DSP
+#include "SignedDspRuntime.h"
+#endif
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -55,7 +58,8 @@ extern dispatch_source_t BWStartDSPProfile(const struct mach_header *header, NSS
         }
 #endif
         NSString *catalogPath = [host URLByAppendingPathComponent:@"Frameworks/libBitwigSignedDsp.dylib"].path;
-        if (!dlopen(catalogPath.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL)) {
+        void *catalog = dlopen(catalogPath.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+        if (!catalog) {
             const char *error = dlerror();
             [self.context cancelRequestWithError:[NSError errorWithDomain:@"BitwigSignedDsp" code:1
                 userInfo:@{NSLocalizedDescriptionKey: error ? @(error) : @"Signed DSP catalog failed to load"}]];
@@ -80,7 +84,13 @@ extern dispatch_source_t BWStartDSPProfile(const struct mach_header *header, NSS
             uintptr_t offset=[metadata[@"entry_offset"] unsignedLongLongValue];const struct mach_header *header=NULL;
             for(uint32_t i=0;i<_dyld_image_count();i++)if([@(_dyld_get_image_name(i)) hasSuffix:@"/BitwigAudioEngine.bundle"]){header=_dyld_get_image_header(i);break;}
             if(header&&offset){
-#if !BW_STOCK_ENGINE_DEBUG && !BW_SIGNED_DSP
+#if BW_SIGNED_DSP
+                // The build pins the full engine text. Its 6.1.10 Nitro registry
+                // binds nitro_fir_lookup_mono to this signed engine routine.
+                BWDspFirHelper fir = (BWDspFirHelper)((uintptr_t)header + 0x27938e0);
+                bool (*registerFir)(BWDspFirHelper) = dlsym(catalog, "BWDspProgramRegisterFirHelper");
+                if (registerFir) registerFir(fir);
+#elif !BW_STOCK_ENGINE_DEBUG
                 bool (*installMemory)(const void*)=dlsym(posix,"BWInstallEngineMemoryManager");
                 if(!installMemory||!installMemory(header)){
                     [self.context cancelRequestWithError:[NSError errorWithDomain:@"BitwigEngineJIT" code:2 userInfo:@{NSLocalizedDescriptionKey:@"LLVM code memory adaptation failed; see engine-jit-state.json"}]];return;

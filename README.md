@@ -6,7 +6,7 @@ This project runs Bitwig Studio’s original interface and audio engine on iPad.
 
 **Bitwig Studio 6.1.10** runs on the iPad mini (A17 Pro). A saved Poly Grid project played through the built-in speaker at both 1× and 4×. The MPE keyboard opens from the same inset button in the bottom-right corner.
 
-On 6.1.10 the audio engine uses a catalog of DSP compiled on the Mac and signed with the app. A module or configuration outside that catalog needs another build. Changing the audio interface, sample rate or buffer size can require additional entries. See the [6.1.10 Grid and build guide](tests/grid-rate/README.md).
+On 6.1.10, Grid edits run on the iPad. The engine uses precompiled DSP when available and interprets supported new DSP as you edit. Those edits need no Mac connection, rebuild or reinstall. Interpreted modules can use more CPU, especially at 4×. See the [6.1.10 Grid and build guide](tests/grid-rate/README.md).
 
 The wider compatibility checks below used **6.1.7 on iPadOS 26.6**.
 

@@ -1,0 +1,1697 @@
+#include "SignedDspRuntime.h"
+
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using Bytes = unsigned char;
+using Word = uint64_t;
+
+std::atomic<BWDspFirHelper> signedFirHelper{nullptr};
+
+template <class T> T read(const Bytes *address) {
+    T value;
+    std::memcpy(&value, address, sizeof value);
+    return value;
+}
+
+template <class T> void write(Bytes *address, T value) {
+    std::memcpy(address, &value, sizeof value);
+}
+
+size_t aligned(size_t value, size_t alignment) {
+    return (value + alignment - 1) & ~(alignment - 1);
+}
+
+enum class Kind { Void, Int, Float, Pointer, Vector, Array, Struct, Function, Metadata };
+
+struct Type {
+    Kind kind;
+    size_t size;
+    size_t alignment;
+    unsigned bits = 0;
+    Type *element = nullptr;
+    size_t count = 0;
+    std::vector<Type *> fields;
+    std::vector<size_t> offsets;
+
+    size_t stride() const { return aligned(element->size, element->alignment); }
+    size_t lanes() const { return kind == Kind::Vector ? count : 1; }
+    const Type *scalar() const { return kind == Kind::Vector ? element : this; }
+};
+
+uint64_t intLoad(const Bytes *bytes, size_t size) {
+    switch (size) {
+    case 1: return *bytes;
+    case 2: return read<uint16_t>(bytes);
+    case 4: return read<uint32_t>(bytes);
+    case 8: return read<uint64_t>(bytes);
+    default: {
+        uint64_t value = 0;
+        std::memcpy(&value, bytes, size);
+        return value;
+    }
+    }
+}
+
+void intStore(Bytes *bytes, size_t size, uint64_t value) {
+    switch (size) {
+    case 1: *bytes = static_cast<uint8_t>(value); break;
+    case 2: write(bytes, static_cast<uint16_t>(value)); break;
+    case 4: write(bytes, static_cast<uint32_t>(value)); break;
+    case 8: write(bytes, value); break;
+    default: std::memcpy(bytes, &value, size); break;
+    }
+}
+
+int64_t signedValue(uint64_t value, unsigned bits) {
+    const auto sign = uint64_t{1} << (bits - 1);
+    return static_cast<int64_t>((value ^ sign) - sign);
+}
+
+struct Operand {
+    size_t offset = 0;
+    const Bytes *constant = nullptr;
+    Type *type = nullptr;
+    std::string unresolved;
+
+    const Bytes *data(const Bytes *frame) const { return constant ? constant : frame + offset; }
+};
+
+enum class Op {
+    Ret, Br, Switch, Phi, Alloca, Load, Store, Gep, Call, Copy, Elided,
+    BrICmp, BrFCmp, LoadOffset, StoreOffset,
+    Add, Sub, Mul, SRem, And, Or, Xor, Shl, LShr, AShr,
+    FAdd, FSub, FMul, FDiv, ICmp, FCmp, Select, Bitcast, PtrToInt,
+    Trunc, ZExt, SExt, SIToFP, UIToFP, FPToSI, FPTrunc, FPExt,
+    InsertElement, ExtractElement, ShuffleVector, InsertValue, ExtractValue,
+};
+
+struct Block;
+
+struct Instruction {
+    Op op;
+    size_t result = 0;
+    Type *type = nullptr;
+    std::vector<Operand> operands;
+    std::vector<Word> immediate;
+    std::vector<std::string> targetNames;
+    std::vector<const Block *> targets;
+    std::string calleeName;
+    const BWDspEntry *callee = nullptr;
+};
+
+struct Block {
+    std::vector<Instruction> instructions;
+    std::vector<Instruction> phis;
+};
+
+enum class Builtin {
+    None, DebugAddr, Expect, IsFPClass, DebugString, DebugFloat, DebugDouble, DebugEndl,
+    Assertion, Rand, Atan, Fir,
+    Abs, Min, Max, Cos, Sin, Pow, Exp, Exp2, Log, Log2, Log10, Sqrt, Floor,
+    Ceil, Round, NearbyInt, CopySign,
+};
+
+} // namespace
+
+struct BWDspEntry {
+    const BWDspProgram *program;
+    Type *resultType = nullptr;
+    std::vector<Operand> arguments;
+    std::deque<Block> blocks;
+    std::unordered_map<std::string, Block *> labels;
+    std::unordered_map<std::string, Operand> registers;
+    size_t frameSize = 0;
+    size_t phiSize = 0;
+    Builtin builtin = Builtin::None;
+
+    size_t reserve(size_t size, size_t alignment) {
+        frameSize = aligned(frameSize, alignment);
+        size_t offset = frameSize;
+        frameSize += size;
+        return offset;
+    }
+};
+
+struct BWDspProgram {
+    BWDspFirHelper firHelper = signedFirHelper.load(std::memory_order_acquire);
+    std::deque<Type> types;
+    std::unordered_map<std::string, Type *> namedTypes;
+    std::unordered_map<Type *, Type *> pointers;
+    std::unordered_map<std::string, std::unique_ptr<BWDspEntry>> functions;
+    std::unordered_map<std::string, Operand> globals;
+    std::deque<std::vector<Bytes>> constants;
+
+    Type *type(Kind kind, size_t size, size_t alignment) {
+        types.push_back(Type{kind, size, alignment});
+        return &types.back();
+    }
+
+    Type *pointer(Type *element) {
+        auto [position, inserted] = pointers.try_emplace(element);
+        if (inserted) {
+            position->second = type(Kind::Pointer, 8, 8);
+            position->second->element = element;
+            position->second->bits = 64;
+        }
+        return position->second;
+    }
+
+    const Bytes *constant(const void *source, size_t size) {
+        auto &data = constants.emplace_back(std::max(size, size_t{1}));
+        if (source)
+            std::memcpy(data.data(), source, size);
+        return data.data();
+    }
+};
+
+namespace {
+
+[[noreturn]] void fail(const std::string &message) {
+    throw std::runtime_error(message);
+}
+
+std::vector<std::string_view> lex(std::string_view source) {
+    std::vector<std::string_view> tokens;
+    size_t index = 0;
+    while (index < source.size()) {
+        const auto start = index++;
+        const auto ch = source[start];
+        if (ch == ';')
+            break;
+        if (ch == ' ' || ch == '\t' || ch == '\r')
+            continue;
+        if (ch == '"') {
+            while (index < source.size() && source[index] != '"') {
+                if (source[index] == '\\' && index + 1 < source.size())
+                    ++index;
+                ++index;
+            }
+            if (index == source.size())
+                fail("unterminated string");
+            ++index;
+        } else if (std::string_view("(),[]{}<>*=:").find(ch) == std::string_view::npos) {
+            while (index < source.size() &&
+                   std::string_view(" \t\r;(),[]{}<>*=:\"").find(source[index]) == std::string_view::npos)
+                ++index;
+        }
+        tokens.push_back(source.substr(start, index - start));
+    }
+    return tokens;
+}
+
+uint64_t number(std::string_view value) {
+    std::string text(value);
+    char *end = nullptr;
+    const int base = (value.starts_with("0x") || value.starts_with("-0x")) ? 16 : 10;
+    auto parsed = std::strtoull(text.c_str(), &end, base);
+    if (*end || end == text.c_str())
+        fail("expected integer, found " + text);
+    return parsed;
+}
+
+class Parser {
+public:
+    explicit Parser(BWDspProgram &program) : program(program) {}
+    void parse(std::string_view source);
+
+private:
+    BWDspProgram &program;
+    BWDspEntry *function = nullptr;
+    Block *block = nullptr;
+    Instruction *switchInstruction = nullptr;
+    size_t nextRegister = 0;
+    std::vector<std::string_view> tokens;
+    size_t position = 0;
+
+    std::string_view peek() const { return position < tokens.size() ? tokens[position] : std::string_view{}; }
+    std::string_view take() {
+        if (peek().empty())
+            fail("unexpected end of line");
+        return tokens[position++];
+    }
+    bool consume(std::string_view token) {
+        if (peek() != token)
+            return false;
+        ++position;
+        return true;
+    }
+    void require(std::string_view token) {
+        if (!consume(token))
+            fail("expected " + std::string(token) + ", found " + std::string(peek()));
+    }
+    Type *type(bool allowFunction = true);
+    Type *named(std::string_view name, Kind kind, size_t size, size_t alignment, unsigned bits = 0);
+    Type *aggregate(std::string_view closing, bool packed);
+    size_t member(Type *&parent, size_t index);
+    void attributes();
+    Operand operand(Type *operandType);
+    Operand typed() {
+        auto *operandType = type();
+        attributes();
+        return operand(operandType);
+    }
+    void setBlock(std::string label);
+    std::string label() {
+        require("label");
+        auto name = take();
+        if (!name.starts_with('%'))
+            fail("invalid block reference");
+        return std::string(name.substr(1));
+    }
+    void signature(bool defined);
+    void line();
+    void instruction();
+    void finish();
+    void gep(Instruction &op);
+    void switchArm();
+};
+
+Type *Parser::named(std::string_view name, Kind kind, size_t size, size_t alignment, unsigned bits) {
+    auto [position, inserted] = program.namedTypes.try_emplace(std::string(name));
+    if (inserted) {
+        position->second = program.type(kind, size, alignment);
+        position->second->bits = bits;
+    }
+    return position->second;
+}
+
+Type *Parser::aggregate(std::string_view closing, bool packed) {
+    auto *result = program.type(Kind::Struct, 0, 1);
+    if (!consume(closing)) {
+        do {
+            auto *field = type();
+            const auto fieldAlignment = packed ? 1 : field->alignment;
+            result->size = aligned(result->size, fieldAlignment);
+            result->offsets.push_back(result->size);
+            result->fields.push_back(field);
+            result->size += aligned(field->size, field->alignment);
+            result->alignment = std::max(result->alignment, fieldAlignment);
+        } while (consume(","));
+        require(closing);
+    }
+    result->size = aligned(result->size, result->alignment);
+    return result;
+}
+
+Type *Parser::type(bool allowFunction) {
+    const auto name = take();
+    Type *result = nullptr;
+    if (name == "void")
+        result = named(name, Kind::Void, 0, 1);
+    else if (name == "metadata")
+        result = named(name, Kind::Metadata, 0, 1);
+    else if (name == "float")
+        result = named(name, Kind::Float, 4, 4, 32);
+    else if (name == "double")
+        result = named(name, Kind::Float, 8, 8, 64);
+    else if (name == "ptr")
+        result = program.pointer(nullptr);
+    else if (name.starts_with('%'))
+        result = named(name, Kind::Struct, 0, 1);
+    else if (name.starts_with('i') && name.size() > 1) {
+        const auto bits = number(name.substr(1));
+        if (bits < 1 || bits > 64)
+            fail("unsupported integer width");
+        const auto bytes = (bits + 7) / 8;
+        result = named(name, Kind::Int, bytes, std::bit_ceil(bytes), static_cast<unsigned>(bits));
+    } else if (name == "{")
+        result = aggregate("}", false);
+    else if (name == "<" && consume("{")) {
+        result = aggregate("}", true);
+        require(">");
+    } else if (name == "[" || name == "<") {
+        const auto count = number(take());
+        if (count > (1 << 24))
+            fail("type length exceeds supported frame size");
+        require("x");
+        auto *element = type();
+        const bool vector = name == "<";
+        require(vector ? ">" : "]");
+        const bool packedBits = vector && element->kind == Kind::Int && element->bits < 8;
+        const size_t size = packedBits ? (count * element->bits + 7) / 8
+                                     : count * (vector ? element->size : aligned(element->size, element->alignment));
+        const auto alignment = vector ? std::bit_ceil(std::max(size, size_t{1})) : element->alignment;
+        result = program.type(vector ? Kind::Vector : Kind::Array, size, alignment);
+        result->element = element;
+        result->count = count;
+    } else
+        fail("unsupported type " + std::string(name));
+
+    if (allowFunction && consume("(")) {
+        auto *callable = program.type(Kind::Function, 0, 1);
+        callable->element = result;
+        if (!consume(")")) {
+            do {
+                callable->fields.push_back(type());
+            } while (consume(","));
+            require(")");
+        }
+        result = callable;
+    }
+    while (consume("*"))
+        result = program.pointer(result);
+    return result;
+}
+
+size_t Parser::member(Type *&parent, size_t index) {
+    if (parent->kind == Kind::Struct) {
+        if (index >= parent->fields.size())
+            fail("struct index out of bounds");
+        size_t offset = parent->offsets[index];
+        parent = parent->fields[index];
+        return offset;
+    }
+    if (parent->kind != Kind::Array && parent->kind != Kind::Vector)
+        fail("expected aggregate");
+    const auto offset = index * parent->stride();
+    parent = parent->element;
+    return offset;
+}
+
+void Parser::attributes() {
+    while (peek() == "noalias" || peek() == "nocapture" || peek() == "nonnull" ||
+           peek() == "align" || peek() == "dereferenceable" || peek() == "noundef" ||
+           peek() == "readonly" || peek() == "writeonly" || peek() == "signext" || peek() == "zeroext") {
+        auto attribute = take();
+        if (attribute == "align")
+            number(take());
+        if (attribute == "dereferenceable") {
+            require("(");
+            number(take());
+            require(")");
+        }
+    }
+}
+
+Operand Parser::operand(Type *t) {
+    const auto value = take();
+    if (value.starts_with('%') || value.starts_with('@'))
+        return Operand{0, nullptr, t, std::string(value)};
+    if (value == "undef" || value == "poison" || value == "zeroinitializer" || value == "null")
+        return Operand{0, program.constant(nullptr, t->size), t};
+
+    std::vector<Bytes> data(t->size);
+    if (value == "c" && t->kind == Kind::Array) {
+        auto text = take();
+        size_t index = 0;
+        for (size_t cursor = 1; cursor + 1 < text.size(); ++cursor) {
+            if (index >= data.size())
+                fail("array constant too long");
+            if (text[cursor] == '\\') {
+                data[index++] = static_cast<Bytes>(number(std::string("0x") + std::string(text.substr(cursor + 1, 2))));
+                cursor += 2;
+            } else {
+                data[index++] = static_cast<Bytes>(text[cursor]);
+            }
+        }
+        if (index != data.size())
+            fail("array constant size mismatch");
+    } else if (value == "<" || value == "[" || value == "{") {
+        auto count = t->kind == Kind::Struct ? t->fields.size() : t->count;
+        for (size_t index = 0; index < count; ++index) {
+            if (index)
+                require(",");
+            auto *fieldType = t;
+            const auto offset = member(fieldType, index);
+            const auto element = typed();
+            if (!element.constant || element.type->size != fieldType->size)
+                fail("unsupported aggregate constant");
+            if (t->kind == Kind::Vector && fieldType->bits == 1)
+                data[index / 8] |= (*element.constant & 1) << (index % 8);
+            else
+                std::memcpy(data.data() + offset, element.constant, fieldType->size);
+        }
+        require(value == "<" ? ">" : value == "[" ? "]" : "}");
+    } else if (t->kind == Kind::Float) {
+        std::string text(value);
+        char *end = nullptr;
+        const double real = value.starts_with("0x") ? std::bit_cast<double>(number(value))
+                                                    : std::strtod(text.c_str(), &end);
+        if (end && (*end || end == text.c_str()))
+            fail("invalid floating constant");
+        if (t->size == 4)
+            write(data.data(), static_cast<float>(real));
+        else
+            write(data.data(), real);
+    } else if (t->kind == Kind::Int) {
+        intStore(data.data(), t->size, value == "true" ? 1 : value == "false" ? 0 : number(value));
+    } else {
+        fail("unsupported constant " + std::string(value));
+    }
+    return Operand{0, program.constant(data.data(), data.size()), t};
+}
+
+Builtin identifyBuiltin(std::string_view name) {
+    if (name == "@llvm.dbg.addr")
+        return Builtin::DebugAddr;
+    if (name.starts_with("@llvm.is.fpclass."))
+        return Builtin::IsFPClass;
+    if (name.starts_with("@llvm.")) {
+        name.remove_prefix(6);
+        name = name.substr(0, name.find('.'));
+        const std::pair<std::string_view, Builtin> table[] = {
+            {"expect", Builtin::Expect},
+            {"fabs", Builtin::Abs}, {"minnum", Builtin::Min}, {"maxnum", Builtin::Max},
+            {"cos", Builtin::Cos}, {"sin", Builtin::Sin}, {"pow", Builtin::Pow},
+            {"exp", Builtin::Exp}, {"exp2", Builtin::Exp2}, {"log", Builtin::Log},
+            {"log2", Builtin::Log2}, {"log10", Builtin::Log10}, {"sqrt", Builtin::Sqrt},
+            {"floor", Builtin::Floor}, {"ceil", Builtin::Ceil}, {"round", Builtin::Round},
+            {"nearbyint", Builtin::NearbyInt}, {"copysign", Builtin::CopySign},
+        };
+        for (auto [spelling, builtin] : table) {
+            if (name == spelling)
+                return builtin;
+        }
+    }
+    const std::pair<std::string_view, Builtin> table[] = {
+        {"@nitro_assertion_failed", Builtin::Assertion}, {"@rand", Builtin::Rand},
+        {"@nitro_cpp_atan_f64", Builtin::Atan}, {"@nitro_fir_lookup_mono", Builtin::Fir},
+        {"@nitro_dbg_print_string", Builtin::DebugString}, {"@nitro_dbg_print_float", Builtin::DebugFloat},
+        {"@nitro_dbg_print_double", Builtin::DebugDouble}, {"@nitro_dbg_print_endl", Builtin::DebugEndl},
+    };
+    for (auto [spelling, builtin] : table) {
+        if (name == spelling)
+            return builtin;
+    }
+    fail("unsupported external " + std::string(name));
+}
+
+void Parser::setBlock(std::string name) {
+    if (function->labels.contains(name))
+        fail("duplicate block " + name);
+    block = &function->blocks.emplace_back();
+    function->labels.emplace(std::move(name), block);
+}
+
+void Parser::signature(bool defined) {
+    auto entry = std::make_unique<BWDspEntry>();
+    entry->program = &program;
+    while (peek() == "external" || peek() == "private" || peek() == "internal" || peek() == "fastcc")
+        take();
+    attributes();
+    entry->resultType = type();
+    const auto name = std::string(take());
+    if (!name.starts_with('@'))
+        fail("expected function name");
+    require("(");
+    size_t number = 0;
+    if (!consume(")")) {
+        do {
+            auto *parameter = type();
+            attributes();
+            std::string argName;
+            if (peek().starts_with('%'))
+                argName = std::string(take());
+            if (argName.empty())
+                argName = "%" + std::to_string(number);
+            if (argName == "%" + std::to_string(number))
+                ++number;
+            auto arg = Operand{entry->reserve(parameter->size, parameter->alignment), nullptr, parameter};
+            entry->arguments.push_back(arg);
+            entry->registers.emplace(std::move(argName), arg);
+        } while (consume(","));
+        require(")");
+    }
+    if (!defined)
+        entry->builtin = identifyBuiltin(name);
+    auto [existing, inserted] = program.functions.try_emplace(name, std::move(entry));
+    if (!inserted)
+        fail("duplicate function " + name);
+    if (defined) {
+        function = existing->second.get();
+        nextRegister = number;
+        block = nullptr;
+    }
+}
+
+void Parser::gep(Instruction &op) {
+    consume("inbounds");
+    auto *current = type();
+    require(",");
+    op.operands.push_back(typed());
+    op.type = program.pointer(nullptr);
+    op.immediate.push_back(0);
+    bool first = true;
+    while (consume(",")) {
+        auto index = typed();
+        if (!first && current->kind == Kind::Struct) {
+            if (!index.constant)
+                fail("nonconstant struct index");
+            op.immediate[0] += member(current, intLoad(index.constant, index.type->size));
+        } else {
+            auto stride = first ? aligned(current->size, current->alignment) : current->stride();
+            if (index.constant)
+                op.immediate[0] += stride * signedValue(intLoad(index.constant, index.type->size), index.type->bits);
+            else {
+                op.immediate.push_back(stride);
+                op.operands.push_back(std::move(index));
+            }
+            if (!first)
+                current = current->element;
+        }
+        first = false;
+    }
+}
+
+void Parser::switchArm() {
+    if (consume("]")) {
+        switchInstruction = nullptr;
+        return;
+    }
+    auto value = typed();
+    if (!value.constant)
+        fail("nonconstant switch arm");
+    switchInstruction->immediate.push_back(intLoad(value.constant, value.type->size));
+    require(",");
+    switchInstruction->targetNames.push_back(label());
+}
+
+void Parser::instruction() {
+    std::string resultName;
+    auto opcode = take();
+    if (opcode.starts_with('%')) {
+        resultName = std::string(opcode);
+        require("=");
+        opcode = take();
+    }
+    if (opcode == "tail" || opcode == "musttail")
+        opcode = take();
+    static const std::unordered_map<std::string_view, Op> names = {
+        {"ret", Op::Ret}, {"br", Op::Br}, {"switch", Op::Switch}, {"phi", Op::Phi},
+        {"alloca", Op::Alloca}, {"load", Op::Load}, {"store", Op::Store}, {"getelementptr", Op::Gep},
+        {"call", Op::Call}, {"add", Op::Add}, {"sub", Op::Sub}, {"mul", Op::Mul}, {"srem", Op::SRem},
+        {"and", Op::And}, {"or", Op::Or}, {"xor", Op::Xor}, {"shl", Op::Shl}, {"lshr", Op::LShr},
+        {"ashr", Op::AShr}, {"fadd", Op::FAdd}, {"fsub", Op::FSub}, {"fmul", Op::FMul}, {"fdiv", Op::FDiv},
+        {"icmp", Op::ICmp}, {"fcmp", Op::FCmp}, {"select", Op::Select}, {"bitcast", Op::Bitcast},
+        {"ptrtoint", Op::PtrToInt}, {"trunc", Op::Trunc}, {"zext", Op::ZExt}, {"sext", Op::SExt},
+        {"sitofp", Op::SIToFP}, {"uitofp", Op::UIToFP}, {"fptosi", Op::FPToSI},
+        {"fptrunc", Op::FPTrunc}, {"fpext", Op::FPExt}, {"insertelement", Op::InsertElement},
+        {"extractelement", Op::ExtractElement}, {"shufflevector", Op::ShuffleVector},
+        {"insertvalue", Op::InsertValue}, {"extractvalue", Op::ExtractValue},
+    };
+    auto mapping = names.find(opcode);
+    if (mapping == names.end())
+        fail("unsupported instruction " + std::string(opcode));
+    while (peek() == "fast" || peek() == "nsw" || peek() == "nuw" || peek() == "exact" ||
+           peek() == "ninf" || peek() == "nnan" || peek() == "nsz" || peek() == "reassoc" ||
+           peek() == "arcp" || peek() == "contract" || peek() == "afn")
+        take();
+    Instruction op{mapping->second};
+    auto appendTyped = [&] { op.operands.push_back(typed()); };
+    auto moreTyped = [&] {
+        require(",");
+        appendTyped();
+    };
+    switch (op.op) {
+    case Op::Ret: {
+        auto *returned = type();
+        if (returned->kind != Kind::Void)
+            op.operands.push_back(operand(returned));
+        break;
+    }
+    case Op::Br:
+        if (peek() != "label")
+            appendTyped(), require(",");
+        op.targetNames.push_back(label());
+        if (consume(","))
+            op.targetNames.push_back(label());
+        break;
+    case Op::Switch:
+        appendTyped();
+        require(",");
+        op.targetNames.push_back(label());
+        require("[");
+        break;
+    case Op::Phi:
+        op.type = type();
+        do {
+            require("[");
+            op.operands.push_back(operand(op.type));
+            require(",");
+            auto name = take();
+            if (!name.starts_with('%'))
+                fail("invalid phi predecessor");
+            op.targetNames.emplace_back(name.substr(1));
+            require("]");
+        } while (consume(","));
+        break;
+    case Op::Alloca: {
+        auto *allocated = type();
+        op.type = program.pointer(allocated);
+        size_t count = 1;
+        size_t alignment = allocated->alignment;
+        if (consume(",") && peek() != "align") {
+            auto size = typed();
+            if (!size.constant)
+                fail("variable-sized alloca");
+            count = intLoad(size.constant, size.type->size);
+            consume(",");
+        }
+        if (consume("align"))
+            alignment = std::max<size_t>(alignment, number(take()));
+        if (count > (1 << 20) || alignment > 64 || !std::has_single_bit(alignment))
+            fail("unsupported alloca size or alignment");
+        op.immediate.push_back(function->reserve(aligned(allocated->size, allocated->alignment) * count,
+                                                 alignment));
+        break;
+    }
+    case Op::Load:
+        op.type = type();
+        moreTyped();
+        break;
+    case Op::Store:
+        appendTyped();
+        moreTyped();
+        break;
+    case Op::Gep:
+        gep(op);
+        break;
+    case Op::Call:
+        consume("fastcc");
+        attributes();
+        op.type = type();
+        if (peek().starts_with('@')) {
+            op.calleeName = std::string(take());
+            if (op.calleeName == "@llvm.dbg.addr")
+                return;
+        } else {
+            op.operands.push_back(operand(program.pointer(nullptr)));
+        }
+        require("(");
+        if (!consume(")")) {
+            do {
+                appendTyped();
+            } while (consume(","));
+            require(")");
+        }
+        break;
+    case Op::ICmp:
+    case Op::FCmp: {
+        static constexpr std::string_view integer[] = {
+            "eq", "ne", "ugt", "uge", "ult", "ule", "sgt", "sge", "slt", "sle",
+        };
+        static constexpr std::string_view floating[] = {
+            "false", "oeq", "ogt", "oge", "olt", "ole", "one", "ord",
+            "uno", "ueq", "ugt", "uge", "ult", "ule", "une", "true",
+        };
+        const auto predicate = take();
+        auto findPredicate = [&](const auto &list) {
+            const auto match = std::find(std::begin(list), std::end(list), predicate);
+            if (match == std::end(list))
+                fail("unknown comparison predicate");
+            return match - std::begin(list);
+        };
+        op.immediate.push_back(op.op == Op::ICmp ? findPredicate(integer) : findPredicate(floating));
+        appendTyped();
+        require(",");
+        auto *compared = op.operands[0].type;
+        op.operands.push_back(operand(compared));
+        op.type = named("i1", Kind::Int, 1, 1, 1);
+        if (compared->kind == Kind::Vector) {
+            auto *boolean = op.type;
+            size_t bytes = (compared->count + 7) / 8;
+            op.type = program.type(Kind::Vector, bytes, std::bit_ceil(bytes));
+            op.type->count = compared->count;
+            op.type->element = boolean;
+        }
+        break;
+    }
+    case Op::Select:
+        appendTyped();
+        moreTyped();
+        moreTyped();
+        op.type = op.operands[1].type;
+        break;
+    case Op::Bitcast:
+    case Op::PtrToInt:
+    case Op::Trunc:
+    case Op::ZExt:
+    case Op::SExt:
+    case Op::SIToFP:
+    case Op::UIToFP:
+    case Op::FPToSI:
+    case Op::FPTrunc:
+    case Op::FPExt:
+        appendTyped();
+        require("to");
+        op.type = type();
+        break;
+    case Op::InsertElement:
+    case Op::ExtractElement:
+        appendTyped();
+        moreTyped();
+        if (op.op == Op::InsertElement)
+            moreTyped();
+        op.type = op.op == Op::InsertElement ? op.operands[0].type : op.operands[0].type->element;
+        break;
+    case Op::ShuffleVector: {
+        appendTyped();
+        moreTyped();
+        moreTyped();
+        const auto *mask = op.operands[2].type;
+        auto *element = op.operands[0].type->element;
+        auto size = element->bits == 1 ? (mask->count + 7) / 8 : mask->count * element->size;
+        op.type = program.type(Kind::Vector, size, std::bit_ceil(size));
+        op.type->count = mask->count;
+        op.type->element = element;
+        break;
+    }
+    case Op::InsertValue:
+    case Op::ExtractValue: {
+        appendTyped();
+        if (op.op == Op::InsertValue)
+            moreTyped();
+        auto *element = op.operands[0].type;
+        size_t offset = 0;
+        while (peek() == "," && position + 1 < tokens.size() && !tokens[position + 1].starts_with('!')) {
+            take();
+            offset += member(element, number(take()));
+        }
+        op.type = op.op == Op::InsertValue ? op.operands[0].type : element;
+        op.immediate.push_back(offset);
+        break;
+    }
+    default:
+        appendTyped();
+        op.type = op.operands[0].type;
+        require(",");
+        op.operands.push_back(operand(op.type));
+        break;
+    }
+    if (!resultName.empty()) {
+        if (!op.type || op.type->kind == Kind::Void)
+            fail("unexpected result");
+        op.result = function->reserve(op.type->size, op.type->alignment);
+        if (!function->registers.try_emplace(resultName, Operand{op.result, nullptr, op.type}).second)
+            fail("duplicate register " + resultName);
+    }
+    if (op.op == Op::Phi) {
+        block->phis.push_back(std::move(op));
+    } else {
+        block->instructions.push_back(std::move(op));
+        if (mapping->second == Op::Switch) {
+            switchInstruction = &block->instructions.back();
+            while (!peek().empty() && switchInstruction)
+                switchArm();
+        }
+    }
+}
+
+void Parser::line() {
+    if (peek().empty())
+        return;
+    if (switchInstruction) {
+        switchArm();
+        return;
+    }
+    if (function) {
+        if (consume("}")) {
+            function = nullptr;
+        } else if (consume("{")) {
+            return;
+        } else if (tokens.size() >= 2 && tokens[1] == ":") {
+            setBlock(std::string(take()));
+        } else {
+            if (!block)
+                setBlock(std::to_string(nextRegister));
+            instruction();
+        }
+        return;
+    }
+    if (consume("define")) {
+        signature(true);
+    } else if (consume("declare")) {
+        signature(false);
+    } else if (peek().starts_with('%')) {
+        auto name = std::string(take());
+        require("=");
+        require("type");
+        auto *definition = type();
+        auto *destination = named(name, Kind::Struct, 0, 1);
+        *destination = *definition;
+    } else if (peek().starts_with('@')) {
+        auto name = std::string(take());
+        require("=");
+        while (peek() == "private" || peek() == "internal" || peek() == "unnamed_addr")
+            take();
+        if (!consume("constant"))
+            require("global");
+        auto *globalType = type();
+        const auto value = operand(globalType);
+        if (!value.constant)
+            fail("unsupported global initializer");
+        auto *storage = program.constant(value.constant, globalType->size);
+        const auto address = reinterpret_cast<Word>(storage);
+        program.globals.emplace(std::move(name),
+                                Operand{0, program.constant(&address, sizeof address), program.pointer(globalType)});
+    } else if (!peek().starts_with('!') && peek() != "source_filename" && peek() != "target" &&
+               peek() != "attributes")
+        fail("unsupported top-level record " + std::string(peek()));
+}
+
+// Nitro emits unoptimized stack spill slots for parameters and local temporaries.
+// Keep address-taken slots in memory. Forward only direct, full-width reads
+// from a dominating store, and access other nonescaping slots by frame offset.
+void optimizeLocalSlots(BWDspEntry &entry) {
+    struct Slot {
+        size_t storage;
+        size_t size;
+        size_t loads = 0;
+        size_t stores = 0;
+        const Instruction *entryStore = nullptr;
+        bool firstUseIsStore = false;
+        bool escapes = false;
+    };
+    auto &first = entry.blocks.front();
+    std::unordered_map<size_t, Slot> slots;
+    for (const auto &op : first.instructions) {
+        if (op.op == Op::Alloca && op.type->element->size)
+            slots.emplace(op.result, Slot{op.immediate[0], op.type->element->size});
+    }
+    if (slots.empty())
+        return;
+
+    auto inspect = [&](const Instruction &op, const Block &block) {
+        for (size_t index = 0; index < op.operands.size(); ++index) {
+            const auto &operand = op.operands[index];
+            if (operand.constant)
+                continue;
+            const auto match = slots.find(operand.offset);
+            if (match == slots.end())
+                continue;
+            auto &slot = match->second;
+            if (op.op == Op::Load && index == 0 && op.type->size == slot.size) {
+                ++slot.loads;
+            } else if (op.op == Op::Store && index == 1 && op.operands[0].type->size == slot.size) {
+                if (&block == &first && !slot.loads && !slot.stores)
+                    slot.firstUseIsStore = true;
+                ++slot.stores;
+                if (&block == &first)
+                    slot.entryStore = &op;
+            } else {
+                slot.escapes = true;
+            }
+        }
+    };
+    for (const auto &block : entry.blocks) {
+        for (const auto &phi : block.phis)
+            inspect(phi, block);
+        for (const auto &op : block.instructions)
+            inspect(op, block);
+    }
+    std::erase_if(slots, [](const auto &item) { return item.second.escapes; });
+
+    std::unordered_map<size_t, Operand> initial;
+    for (const auto &[offset, slot] : slots) {
+        if (slot.stores == 1 && slot.entryStore && slot.firstUseIsStore)
+            initial.emplace(offset, slot.entryStore->operands[0]);
+    }
+
+    std::unordered_map<size_t, Operand> forwarded;
+    for (auto &block : entry.blocks) {
+        std::unordered_map<size_t, Operand> lastStore;
+        for (auto &op : block.instructions) {
+            if (op.op == Op::Alloca && &block == &first && slots.contains(op.result)) {
+                op.op = Op::Elided;
+                continue;
+            }
+            if (op.op != Op::Load && op.op != Op::Store)
+                continue;
+            const auto &address = op.operands[op.op == Op::Load ? 0 : 1];
+            if (address.constant)
+                continue;
+            const size_t offset = address.offset;
+            auto match = slots.find(offset);
+            if (match == slots.end())
+                continue;
+            const auto &slot = match->second;
+            if (op.op == Op::Load) {
+                auto source = lastStore.find(offset);
+                auto invariant = initial.find(offset);
+                if (source != lastStore.end() || (&block != &first && invariant != initial.end())) {
+                    forwarded.emplace(op.result, source != lastStore.end() ? source->second : invariant->second);
+                    op.op = Op::Elided;
+                } else {
+                    op.op = Op::Copy;
+                    op.operands[0] = Operand{slot.storage, nullptr, op.type};
+                }
+            } else {
+                lastStore.insert_or_assign(offset, op.operands[0]);
+                if (!slot.loads || initial.contains(offset)) {
+                    op.op = Op::Elided;
+                } else {
+                    op.op = Op::Copy;
+                    op.result = slot.storage;
+                    op.type = op.operands[0].type;
+                    op.operands.pop_back();
+                }
+            }
+        }
+    }
+
+    auto replace = [&](Instruction &op) {
+        for (auto &operand : op.operands) {
+            while (!operand.constant) {
+                auto alias = forwarded.find(operand.offset);
+                if (alias == forwarded.end())
+                    break;
+                operand.offset = alias->second.offset;
+                operand.constant = alias->second.constant;
+            }
+        }
+    };
+    for (auto &block : entry.blocks) {
+        std::erase_if(block.instructions, [](const Instruction &op) { return op.op == Op::Elided; });
+        for (auto &op : block.instructions)
+            replace(op);
+        for (auto &phi : block.phis)
+            replace(phi);
+    }
+}
+
+// Fold addresses used only by direct memory operations and comparisons
+// used only by the following branch into their consuming instruction.
+void fuseInstructions(BWDspEntry &entry) {
+    std::unordered_map<size_t, size_t> useCount;
+    std::unordered_map<size_t, Instruction *> address;
+    auto count = [&](const Instruction &op) {
+        for (const auto &operand : op.operands) {
+            if (!operand.constant)
+                ++useCount[operand.offset];
+        }
+    };
+    for (auto &block : entry.blocks) {
+        for (const auto &phi : block.phis)
+            count(phi);
+        for (auto &op : block.instructions) {
+            count(op);
+            if (op.op == Op::Gep && op.operands.size() == 1)
+                address.emplace(op.result, &op);
+        }
+    }
+    for (auto &block : entry.blocks) {
+        for (auto &op : block.instructions) {
+            if (op.op != Op::Load && op.op != Op::Store)
+                continue;
+            const size_t addressIndex = op.op == Op::Load ? 0 : 1;
+            auto &operand = op.operands[addressIndex];
+            auto producer = address.find(operand.offset);
+            if (operand.constant || producer == address.end() || useCount[operand.offset] != 1)
+                continue;
+            auto &gep = *producer->second;
+            op.op = op.op == Op::Load ? Op::LoadOffset : Op::StoreOffset;
+            operand = gep.operands[0];
+            op.immediate = std::move(gep.immediate);
+            gep.op = Op::Elided;
+        }
+        auto &ops = block.instructions;
+        if (ops.size() < 2)
+            continue;
+        auto &branch = ops.back();
+        auto &compare = ops[ops.size() - 2];
+        if (branch.op == Op::Br && branch.operands.size() == 1 && !branch.operands[0].constant &&
+            (compare.op == Op::FCmp || compare.op == Op::ICmp) && compare.type->kind == Kind::Int &&
+            branch.operands[0].offset == compare.result && useCount[compare.result] == 1) {
+            branch.op = compare.op == Op::FCmp ? Op::BrFCmp : Op::BrICmp;
+            branch.operands = std::move(compare.operands);
+            branch.immediate = std::move(compare.immediate);
+            compare.op = Op::Elided;
+        }
+    }
+    for (auto &block : entry.blocks)
+        std::erase_if(block.instructions, [](const Instruction &op) { return op.op == Op::Elided; });
+
+    // A phi must still see its original predecessor, even if that predecessor
+    // contains only a jump.
+    for (auto &block : entry.blocks) {
+        for (auto &op : block.instructions) {
+            for (auto &target : op.targets) {
+                for (size_t hops = 0; hops < entry.blocks.size(); ++hops) {
+                    if (!target->phis.empty() || target->instructions.size() != 1)
+                        break;
+                    const auto &jump = target->instructions.front();
+                    if (jump.op != Op::Br || !jump.operands.empty() || !jump.targets[0]->phis.empty() ||
+                        jump.targets[0] == target)
+                        break;
+                    target = jump.targets[0];
+                }
+            }
+        }
+    }
+}
+
+void Parser::finish() {
+    for (auto &[name, entry] : program.functions) {
+        if (entry->builtin != Builtin::None)
+            continue;
+        if (entry->blocks.empty())
+            fail("empty function " + name);
+        auto link = [&](Instruction &op) {
+            for (auto &ref : op.operands) {
+                if (ref.unresolved.empty())
+                    continue;
+                auto &symbols = ref.unresolved.starts_with('@') ? program.globals : entry->registers;
+                auto found = symbols.find(ref.unresolved);
+                if (found == symbols.end())
+                    fail("unknown operand " + ref.unresolved + " in " + name);
+                ref.offset = found->second.offset;
+                ref.constant = found->second.constant;
+                ref.unresolved.clear();
+                ref.unresolved.shrink_to_fit();
+            }
+            for (const auto &label : op.targetNames) {
+                auto destination = entry->labels.find(label);
+                if (destination == entry->labels.end())
+                    fail("unknown block " + label + " in " + name);
+                op.targets.push_back(destination->second);
+            }
+            op.targetNames.clear();
+            op.targetNames.shrink_to_fit();
+            if (!op.calleeName.empty()) {
+                auto target = program.functions.find(op.calleeName);
+                if (target == program.functions.end())
+                    fail("unknown function " + op.calleeName + " in " + name);
+                op.callee = target->second.get();
+                if (op.callee->builtin == Builtin::Fir && !program.firHelper)
+                    fail("required engine helper " + op.calleeName + " is unavailable");
+                if (op.callee->arguments.size() != op.operands.size() ||
+                    op.callee->resultType->size != op.type->size)
+                    fail("unsupported call signature for " + op.calleeName);
+                for (size_t index = 0; index < op.operands.size(); ++index) {
+                    const auto *actual = op.operands[index].type;
+                    const auto *expected = op.callee->arguments[index].type;
+                    if (actual->kind != expected->kind || actual->size != expected->size)
+                        fail("unsupported call argument for " + op.calleeName);
+                }
+                op.calleeName.clear();
+                op.calleeName.shrink_to_fit();
+            } else if (op.op == Op::Call &&
+                       (op.type->kind != Kind::Void || op.operands.size() != 2 ||
+                        op.operands[1].type->kind != Kind::Pointer)) {
+                fail("unsupported indirect call in " + name);
+            }
+        };
+        entry->phiSize = 0;
+        for (auto &b : entry->blocks) {
+            size_t phiSize = 0;
+            for (auto &phi : b.phis) {
+                link(phi);
+                phiSize += phi.type->size;
+            }
+            entry->phiSize = std::max(entry->phiSize, phiSize);
+            for (auto &op : b.instructions)
+                link(op);
+        }
+        optimizeLocalSlots(*entry);
+        fuseInstructions(*entry);
+        entry->labels.clear();
+        entry->registers.clear();
+        if (entry->frameSize + entry->phiSize > (1 << 21))
+            fail("frame too large in " + name);
+    }
+}
+
+void Parser::parse(std::string_view source) {
+    size_t lineNumber = 1;
+    while (!source.empty()) {
+        const auto end = source.find('\n');
+        try {
+            tokens = lex(source.substr(0, end));
+            position = 0;
+            line();
+        } catch (const std::runtime_error &error) {
+            fail("IR line " + std::to_string(lineNumber) + ": " + error.what());
+        }
+        if (end == std::string_view::npos)
+            break;
+        source.remove_prefix(end + 1);
+        ++lineNumber;
+    }
+    if (function || switchInstruction)
+        fail("incomplete function definition");
+    finish();
+}
+
+uint64_t intLane(const Bytes *base, const Type &type, size_t index) {
+    const auto *element = type.scalar();
+    const auto bits = element->bits;
+    if (type.kind == Kind::Vector && bits == 1)
+        return (base[index / 8] >> (index % 8)) & 1;
+    const auto value = intLoad(base + index * element->size, element->size);
+    return bits == 64 ? value : value & ((Word{1} << bits) - 1);
+}
+
+void setIntLane(Bytes *base, const Type &type, size_t index, uint64_t value) {
+    const auto *element = type.scalar();
+    const auto bits = element->bits;
+    if (type.kind == Kind::Vector && bits == 1) {
+        const auto mask = 1u << (index % 8);
+        base[index / 8] = (base[index / 8] & ~mask) | ((value & 1) << (index % 8));
+        return;
+    }
+    if (bits < 64)
+        value &= (Word{1} << bits) - 1;
+    intStore(base + index * element->size, element->size, value);
+}
+
+double floatLane(const Bytes *base, const Type &type, size_t index) {
+    if (type.scalar()->size == 4)
+        return read<float>(base + index * 4);
+    return read<double>(base + index * 8);
+}
+
+void setFloatLane(Bytes *base, const Type &type, size_t index, double value) {
+    if (type.scalar()->size == 4)
+        write(base + index * 4, static_cast<float>(value));
+    else
+        write(base + index * 8, value);
+}
+
+void initializePackedLanes(Bytes *dest, const Type &type) {
+    // A bit write preserves the rest of its byte, including unused tail bits.
+    if (type.kind == Kind::Vector && type.element->bits == 1)
+        std::memset(dest, 0, type.size);
+}
+
+void copyLane(Bytes *dest, const Type &destType, size_t destIndex,
+              const Bytes *source, const Type &sourceType, size_t sourceIndex) {
+    if (destType.scalar()->bits == 1) {
+        setIntLane(dest, destType, destIndex, intLane(source, sourceType, sourceIndex));
+        return;
+    }
+    const auto size = destType.scalar()->size;
+    std::memcpy(dest + size * destIndex, source + size * sourceIndex, size);
+}
+
+bool integerCompare(Word a, Word b, unsigned bits, Word predicate) {
+    switch (predicate) {
+    case 0: return a == b;
+    case 1: return a != b;
+    case 2: return a > b;
+    case 3: return a >= b;
+    case 4: return a < b;
+    case 5: return a <= b;
+    case 6: return signedValue(a, bits) > signedValue(b, bits);
+    case 7: return signedValue(a, bits) >= signedValue(b, bits);
+    case 8: return signedValue(a, bits) < signedValue(b, bits);
+    case 9: return signedValue(a, bits) <= signedValue(b, bits);
+    }
+    return false;
+}
+
+bool floatCompare(double a, double b, Word predicate) {
+    const bool unordered = std::isnan(a) || std::isnan(b);
+    switch (predicate) {
+    case 0: return false;
+    case 1: return a == b;
+    case 2: return a > b;
+    case 3: return a >= b;
+    case 4: return a < b;
+    case 5: return a <= b;
+    case 6: return !unordered && a != b;
+    case 7: return !unordered;
+    case 8: return unordered;
+    case 9: return unordered || a == b;
+    case 10: return unordered || a > b;
+    case 11: return unordered || a >= b;
+    case 12: return unordered || a < b;
+    case 13: return unordered || a <= b;
+    case 14: return a != b;
+    case 15: return true;
+    }
+    return false;
+}
+
+template <class T>
+T floatingMath(Op op, T a, T b) {
+    switch (op) {
+    case Op::FAdd: return a + b;
+    case Op::FSub: return a - b;
+    case Op::FMul: return a * b;
+    case Op::FDiv: return a / b;
+    default: return 0;
+    }
+}
+
+template <class T>
+T intrinsicMath(Builtin op, T a, T b) {
+    switch (op) {
+    case Builtin::Abs: return std::abs(a);
+    case Builtin::Min: return std::fmin(a, b);
+    case Builtin::Max: return std::fmax(a, b);
+    case Builtin::Cos: return std::cos(a);
+    case Builtin::Sin: return std::sin(a);
+    case Builtin::Pow: return std::pow(a, b);
+    case Builtin::Exp: return std::exp(a);
+    case Builtin::Exp2: return std::exp2(a);
+    case Builtin::Log: return std::log(a);
+    case Builtin::Log2: return std::log2(a);
+    case Builtin::Log10: return std::log10(a);
+    case Builtin::Sqrt: return std::sqrt(a);
+    case Builtin::Floor: return std::floor(a);
+    case Builtin::Ceil: return std::ceil(a);
+    case Builtin::Round: return std::round(a);
+    case Builtin::NearbyInt: return std::nearbyint(a);
+    case Builtin::CopySign: return std::copysign(a, b);
+    case Builtin::Atan: return std::atan(a);
+    default: return std::numeric_limits<T>::quiet_NaN();
+    }
+}
+
+unsigned fpClass(Word raw, unsigned bits) {
+    const auto fractionBits = bits == 32 ? 23 : 52;
+    const auto exponentBits = bits == 32 ? 8 : 11;
+    const auto fraction = raw & ((Word{1} << fractionBits) - 1);
+    const auto exponentMask = (Word{1} << exponentBits) - 1;
+    const auto exponent = (raw >> fractionBits) & exponentMask;
+    const auto negative = raw >> (bits - 1);
+    if (exponent == exponentMask) {
+        if (fraction)
+            return fraction & (Word{1} << (fractionBits - 1)) ? 0x002 : 0x001;
+        return negative ? 0x004 : 0x200;
+    }
+    if (!exponent)
+        return fraction ? (negative ? 0x010 : 0x080) : (negative ? 0x020 : 0x040);
+    return negative ? 0x008 : 0x100;
+}
+
+bool builtin(const BWDspEntry &function, const std::vector<Operand> &args,
+             const Bytes *frame, Bytes *result) {
+    const auto &type = *function.resultType;
+    const Bytes *a = args.empty() ? nullptr : args[0].data(frame);
+    const Bytes *b = args.size() < 2 ? nullptr : args[1].data(frame);
+    switch (function.builtin) {
+    case Builtin::DebugAddr: return true;
+    case Builtin::Expect:
+        std::memcpy(result, a, type.size);
+        return true;
+    case Builtin::IsFPClass:
+        setIntLane(result, type, 0, (fpClass(intLoad(a, args[0].type->size), args[0].type->bits) &
+                                    intLoad(b, args[1].type->size)) != 0);
+        return true;
+    case Builtin::Rand:
+        write(result, static_cast<uint32_t>(std::rand()));
+        return true;
+    case Builtin::DebugString:
+        std::fputs(read<const char *>(a), stderr);
+        return true;
+    case Builtin::DebugFloat:
+        std::fprintf(stderr, "%g", static_cast<double>(read<float>(a)));
+        return true;
+    case Builtin::DebugDouble:
+        std::fprintf(stderr, "%g", read<double>(a));
+        return true;
+    case Builtin::DebugEndl:
+        std::fputc('\n', stderr);
+        return true;
+    case Builtin::Assertion:
+        return false;
+    case Builtin::Fir:
+        write(result, function.program->firHelper(read<int32_t>(a), read<float *>(b),
+                                                 read<int32_t>(args[2].data(frame))));
+        return true;
+    case Builtin::None:
+        return false;
+    default:
+        for (size_t lane = 0; lane < type.lanes(); ++lane) {
+            if (type.scalar()->size == 4)
+                write(result + lane * 4, intrinsicMath(function.builtin, read<float>(a + lane * 4),
+                                                        b ? read<float>(b + lane * 4) : 0.0f));
+            else
+                write(result + lane * 8, intrinsicMath(function.builtin, read<double>(a + lane * 8),
+                                                        b ? read<double>(b + lane * 8) : 0.0));
+        }
+        return true;
+    }
+}
+
+bool run(const BWDspEntry &entry, const Bytes *argumentFrame, const std::vector<Operand> *callArguments,
+         const uint64_t *nativeArguments, Bytes *returned, size_t availableStack) {
+    const size_t frameSize = entry.frameSize + entry.phiSize + 64;
+    if (frameSize > availableStack)
+        return false;
+    const auto raw = reinterpret_cast<uintptr_t>(__builtin_alloca(frameSize));
+    auto *frame = reinterpret_cast<Bytes *>(aligned(raw, 64));
+    auto *phiValues = frame + entry.frameSize;
+    for (size_t index = 0; index < entry.arguments.size(); ++index) {
+        const auto &destination = entry.arguments[index];
+        const auto *source = callArguments ? (*callArguments)[index].data(argumentFrame)
+                                          : reinterpret_cast<const Bytes *>(nativeArguments + index);
+        std::memcpy(frame + destination.offset, source, destination.type->size);
+    }
+
+    const Block *previous = nullptr;
+    auto *next = &entry.blocks.front();
+    while (next) {
+        const Block *block = next;
+        next = nullptr;
+        size_t phiOffset = 0;
+        for (const auto &phi : block->phis) {
+            size_t index = 0;
+            while (index < phi.targets.size() && phi.targets[index] != previous)
+                ++index;
+            if (index == phi.targets.size())
+                return false;
+            std::memcpy(phiValues + phiOffset, phi.operands[index].data(frame), phi.type->size);
+            phiOffset += phi.type->size;
+        }
+        phiOffset = 0;
+        for (const auto &phi : block->phis) {
+            std::memcpy(frame + phi.result, phiValues + phiOffset, phi.type->size);
+            phiOffset += phi.type->size;
+        }
+        for (const auto &op : block->instructions) {
+            auto *dest = frame + op.result;
+            const auto *a = op.operands.empty() ? nullptr : op.operands[0].data(frame);
+            const auto *b = op.operands.size() < 2 ? nullptr : op.operands[1].data(frame);
+            const auto *c = op.operands.size() < 3 ? nullptr : op.operands[2].data(frame);
+            const auto *type = op.type;
+            auto integer = [&](size_t operand) {
+                const auto &value = op.operands[operand];
+                return intLane(value.data(frame), *value.type, 0);
+            };
+            switch (op.op) {
+            case Op::Ret:
+                if (a)
+                    std::memcpy(returned, a, op.operands[0].type->size);
+                return true;
+            case Op::Br:
+                next = op.targets[a && !(*a & 1) ? 1 : 0];
+                break;
+            case Op::BrICmp: {
+                const auto &compared = *op.operands[0].type;
+                next = op.targets[!integerCompare(integer(0), integer(1), compared.bits, op.immediate[0])];
+                break;
+            }
+            case Op::BrFCmp: {
+                const auto &compared = *op.operands[0].type;
+                next = op.targets[!floatCompare(floatLane(a, compared, 0), floatLane(b, compared, 0),
+                                                op.immediate[0])];
+                break;
+            }
+            case Op::Switch: {
+                Word value = integer(0);
+                size_t match = 0;
+                for (size_t index = 0; index < op.immediate.size(); ++index) {
+                    if (op.immediate[index] == value) {
+                        match = index + 1;
+                        break;
+                    }
+                }
+                next = op.targets[match];
+                break;
+            }
+            case Op::Alloca:
+                write(dest, frame + op.immediate[0]);
+                break;
+            case Op::Load:
+                std::memcpy(dest, read<const Bytes *>(a), type->size);
+                break;
+            case Op::Store:
+                std::memcpy(read<Bytes *>(b), a, op.operands[0].type->size);
+                break;
+            case Op::LoadOffset:
+                std::memcpy(dest, reinterpret_cast<const Bytes *>(read<Word>(a) + op.immediate[0]), type->size);
+                break;
+            case Op::StoreOffset:
+                std::memcpy(reinterpret_cast<Bytes *>(read<Word>(b) + op.immediate[0]), a, op.operands[0].type->size);
+                break;
+            case Op::Gep: {
+                Word address = read<Word>(a) + op.immediate[0];
+                for (size_t index = 1; index < op.operands.size(); ++index)
+                    address += op.immediate[index] *
+                               signedValue(integer(index), op.operands[index].type->bits);
+                write(dest, address);
+                break;
+            }
+            case Op::Call:
+                if (!op.callee) {
+                    using Callback = void (*)(void *);
+                    if (type->kind != Kind::Void || op.operands.size() != 2)
+                        return false;
+                    auto callback = read<Callback>(a);
+                    if (callback)
+                        callback(read<void *>(b));
+                } else if (op.callee->builtin != Builtin::None) {
+                    if (!builtin(*op.callee, op.operands, frame, dest))
+                        return false;
+                } else if (!run(*op.callee, frame, &op.operands, nullptr, dest, availableStack - frameSize)) {
+                    return false;
+                }
+                break;
+            case Op::Copy:
+            case Op::Bitcast:
+                std::memcpy(dest, a, type->size);
+                break;
+            case Op::PtrToInt:
+                intStore(dest, type->size, read<Word>(a));
+                break;
+            case Op::Add:
+            case Op::Sub:
+            case Op::Mul:
+            case Op::SRem:
+            case Op::And:
+            case Op::Or:
+            case Op::Xor:
+            case Op::Shl:
+            case Op::LShr:
+            case Op::AShr: {
+                auto bits = type->scalar()->bits;
+                initializePackedLanes(dest, *type);
+                for (size_t index = 0; index < type->lanes(); ++index) {
+                    auto left = intLane(a, *type, index);
+                    auto right = intLane(b, *type, index);
+                    Word value = 0;
+                    switch (op.op) {
+                    case Op::Add: value = left + right; break;
+                    case Op::Sub: value = left - right; break;
+                    case Op::Mul: value = left * right; break;
+                    case Op::And: value = left & right; break;
+                    case Op::Or: value = left | right; break;
+                    case Op::Xor: value = left ^ right; break;
+                    case Op::Shl: value = left << (right & 63); break;
+                    case Op::LShr: value = left >> (right & 63); break;
+                    case Op::AShr: value = signedValue(left, bits) >> (right & 63); break;
+                    case Op::SRem: {
+                        auto divisor = signedValue(right, bits);
+                        value = divisor == 0 || divisor == -1 ? 0 : signedValue(left, bits) % divisor;
+                        break;
+                    }
+                    default: break;
+                    }
+                    setIntLane(dest, *type, index, value);
+                }
+                break;
+            }
+            case Op::FAdd:
+            case Op::FSub:
+            case Op::FMul:
+            case Op::FDiv:
+                if (type->scalar()->size == 4) {
+                    for (size_t index = 0; index < type->lanes(); ++index) {
+                        size_t lane = index * 4;
+                        write(dest + lane, floatingMath(op.op, read<float>(a + lane), read<float>(b + lane)));
+                    }
+                } else {
+                    for (size_t index = 0; index < type->lanes(); ++index) {
+                        size_t lane = index * 8;
+                        write(dest + lane, floatingMath(op.op, read<double>(a + lane), read<double>(b + lane)));
+                    }
+                }
+                break;
+            case Op::ICmp:
+            case Op::FCmp: {
+                const auto &compared = *op.operands[0].type;
+                initializePackedLanes(dest, *type);
+                for (size_t index = 0; index < type->lanes(); ++index) {
+                    const bool value = op.op == Op::ICmp ?
+                        integerCompare(intLane(a, compared, index), intLane(b, compared, index),
+                                       compared.scalar()->bits, op.immediate[0]) :
+                        floatCompare(floatLane(a, compared, index), floatLane(b, compared, index), op.immediate[0]);
+                    setIntLane(dest, *type, index, value);
+                }
+                break;
+            }
+            case Op::Select: {
+                const auto &condition = *op.operands[0].type;
+                if (condition.kind != Kind::Vector)
+                    std::memcpy(dest, (*a & 1) ? b : c, type->size);
+                else {
+                    initializePackedLanes(dest, *type);
+                    for (size_t index = 0; index < type->lanes(); ++index)
+                        copyLane(dest, *type, index, intLane(a, condition, index) ? b : c, *type, index);
+                }
+                break;
+            }
+            case Op::Trunc:
+            case Op::ZExt:
+            case Op::SExt: {
+                const auto &input = *op.operands[0].type;
+                initializePackedLanes(dest, *type);
+                for (size_t index = 0; index < type->lanes(); ++index) {
+                    auto value = intLane(a, input, index);
+                    if (op.op == Op::SExt)
+                        value = signedValue(value, input.scalar()->bits);
+                    setIntLane(dest, *type, index, value);
+                }
+                break;
+            }
+            case Op::SIToFP:
+            case Op::UIToFP:
+            case Op::FPToSI:
+            case Op::FPTrunc:
+            case Op::FPExt: {
+                const auto &input = *op.operands[0].type;
+                initializePackedLanes(dest, *type);
+                for (size_t index = 0; index < type->lanes(); ++index) {
+                    if (op.op == Op::FPToSI) {
+                        double value = floatLane(a, input, index);
+                        const auto bits = type->scalar()->bits;
+                        const double limit = std::ldexp(1.0, bits - 1);
+                        setIntLane(dest, *type, index,
+                                   value >= -limit && value < limit ? static_cast<int64_t>(value) : 0);
+                    } else if (op.op == Op::FPTrunc || op.op == Op::FPExt) {
+                        setFloatLane(dest, *type, index, floatLane(a, input, index));
+                    } else {
+                        auto n = intLane(a, input, index);
+                        const auto value = op.op == Op::SIToFP
+                            ? static_cast<double>(signedValue(n, input.scalar()->bits)) : static_cast<double>(n);
+                        setFloatLane(dest, *type, index, value);
+                    }
+                }
+                break;
+            }
+            case Op::InsertElement: {
+                auto index = integer(2);
+                std::memcpy(dest, a, type->size);
+                if (index < type->count)
+                    copyLane(dest, *type, index, b, *type->element, 0);
+                break;
+            }
+            case Op::ExtractElement: {
+                const auto &vector = *op.operands[0].type;
+                auto index = integer(1);
+                if (index < vector.count)
+                    copyLane(dest, *type, 0, a, vector, index);
+                else
+                    std::memset(dest, 0, type->size);
+                break;
+            }
+            case Op::ShuffleVector: {
+                const auto &vector = *op.operands[0].type;
+                const auto &mask = *op.operands[2].type;
+                initializePackedLanes(dest, *type);
+                for (size_t index = 0; index < type->count; ++index) {
+                    auto lane = intLane(c, mask, index);
+                    if (lane < vector.count * 2)
+                        copyLane(dest, *type, index, lane < vector.count ? a : b, vector, lane % vector.count);
+                    else
+                        setIntLane(dest, *type, index, 0);
+                }
+                break;
+            }
+            case Op::InsertValue:
+                std::memcpy(dest, a, type->size);
+                std::memcpy(dest + op.immediate[0], b, op.operands[1].type->size);
+                break;
+            case Op::ExtractValue:
+                std::memcpy(dest, a + op.immediate[0], type->size);
+                break;
+            case Op::Phi:
+            case Op::Elided:
+                return false;
+            }
+            if (next)
+                break;
+        }
+        previous = block;
+    }
+    return false;
+}
+
+char abiType(const Type &type) {
+    switch (type.kind) {
+    case Kind::Void: return 'v';
+    case Kind::Pointer: return 'p';
+    case Kind::Int: return type.bits == 32 ? 'w' : type.bits == 64 ? 'q' : '?';
+    default: return '?';
+    }
+}
+
+} // namespace
+
+bool BWDspProgramRegisterFirHelper(BWDspFirHelper helper) {
+    if (!helper)
+        return false;
+    BWDspFirHelper expected = nullptr;
+    return signedFirHelper.compare_exchange_strong(expected, helper, std::memory_order_release,
+                                                   std::memory_order_relaxed) || expected == helper;
+}
+
+BWDspProgram *BWDspProgramCreate(const void *ir, size_t ir_size, char *error, size_t error_size) {
+    try {
+        if (!ir || !ir_size)
+            fail("empty Nitro IR");
+        auto program = std::make_unique<BWDspProgram>();
+        Parser(*program).parse(std::string_view(static_cast<const char *>(ir), ir_size));
+        return program.release();
+    } catch (const std::exception &exception) {
+        if (error && error_size)
+            std::snprintf(error, error_size, "%s", exception.what());
+        return nullptr;
+    }
+}
+
+void BWDspProgramDestroy(BWDspProgram *program) { delete program; }
+
+const BWDspEntry *BWDspProgramResolve(const BWDspProgram *program, const char *entry) {
+    if (!program || !entry)
+        return nullptr;
+    auto match = program->functions.find(std::string("@") + entry);
+    return match != program->functions.end() && match->second->builtin == Builtin::None
+        ? match->second.get() : nullptr;
+}
+
+bool BWDspProgramCheckEntry(const BWDspEntry *entry, const char *signature) {
+    if (!entry || !signature || std::strlen(signature) != entry->arguments.size() + 1 ||
+        *signature == '?' || abiType(*entry->resultType) != *signature)
+        return false;
+    for (size_t index = 0; index < entry->arguments.size(); ++index) {
+        if (signature[index + 1] == '?' || abiType(*entry->arguments[index].type) != signature[index + 1])
+            return false;
+    }
+    return true;
+}
+
+bool BWDspProgramCall(BWDspProgram *program, const BWDspEntry *entry, const uint64_t *arguments,
+                      size_t argument_count, uint64_t *result) {
+    if (!entry || entry->program != program || argument_count != entry->arguments.size() ||
+        (argument_count && !arguments) || entry->resultType->size > sizeof(uint64_t))
+        return false;
+    for (const auto &arg : entry->arguments) {
+        if (arg.type->size > sizeof(uint64_t))
+            return false;
+    }
+    uint64_t returned = 0;
+    const bool success = run(*entry, nullptr, nullptr, arguments, reinterpret_cast<Bytes *>(&returned), 96 * 1024);
+    if (result)
+        *result = returned;
+    return success;
+}
