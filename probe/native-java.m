@@ -456,6 +456,10 @@ static void runJava(void) {
 #endif
     NSString *appBundle = NSBundle.mainBundle.bundlePath;
     NSString *classpath = [NSString stringWithFormat:@"%@/bitwig.jar:%@/libs.jar", appBundle, appBundle];
+#if BW_STATUS_ROW_INSET
+    NSString *statusRowJar = [NSBundle.mainBundle pathForResource:@"StatusRowInset" ofType:@"jar"];
+    if (statusRowJar) classpath = [NSString stringWithFormat:@"%@:%@", statusRowJar, classpath];
+#endif
 #if defined(GRID_RATE_OVERLAY)
     NSString *overlay = [NSBundle.mainBundle pathForResource:@"GridRate" ofType:@"jar"];
     if (!overlay) {
