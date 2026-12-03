@@ -1,7 +1,3 @@
-import com.bitwig.flt.app.Hvv;
-import com.bitwig.flt.prefs.EKq;
-import com.bitwig.flt.prefs.Mv;
-import java.io.File;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -17,11 +13,9 @@ public final class ManagedPluginRefresh {
 
     private static void schedule() {
         if (pending.isEmpty() || scheduled) return;
-        drf app = drf.EO();
-        if (app == null) return;
         scheduled = true;
         try {
-            app.asyncExec(ManagedPluginRefresh::refresh);
+            if (!PluginRefreshAccess.schedule(ManagedPluginRefresh::refresh)) scheduled = false;
         } catch (RuntimeException error) {
             scheduled = false;
             throw error;
@@ -34,22 +28,15 @@ public final class ManagedPluginRefresh {
             batch = Map.copyOf(pending);
         }
         try {
-            Hvv app = Hvv.mEL();
-            if (app == null || app.oHY() == null || app.oHY().Fhl() == null) return;
-            for (Object item : Mv.sCA.beI(app.oHY().Fhl())) {
-                if (!(item instanceof EKq location)) continue;
-                File configured = location.ymo();
-                if (configured == null) continue;
+            PluginRefreshAccess.visitLocations((configured, scan) -> {
+                if (configured == null) return;
                 String path = configured.getAbsolutePath();
                 Object token = batch.get(path);
-                if (token == null) continue;
-                uz scanner = location.Bqk();
-                if (scanner == null) continue;
-                scanner.beI(false, true);
+                if (token == null || !scan.getAsBoolean()) return;
                 synchronized (ManagedPluginRefresh.class) {
                     pending.remove(path, token);
                 }
-            }
+            });
         } finally {
             synchronized (ManagedPluginRefresh.class) {
                 scheduled = false;

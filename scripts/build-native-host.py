@@ -63,8 +63,12 @@ simulator = selected_simulator(parser, args.simulator) if args.run else None
 identity = build_identity(parser, args.device, args.embedded_engine)
 jni_headers = jni_include_paths(parser)
 SOURCE = bitwig.contents
-managed_plugin_refresh = args.independent_plugins and bitwig.version == '6.1.7' and (
-    sha256(SOURCE/'Java'/'bitwig.jar') == '6024752847797eb41e6fbc91e081211937931cc452a695ab78226321cefdac8d')
+managed_plugin_refresh_archives = {
+    '6.1.7': '6024752847797eb41e6fbc91e081211937931cc452a695ab78226321cefdac8d',
+    '6.1.10': '813083ba09c3fa86f7d75062987413bac824d7a8544fc2ccebba6d53b534298e',
+}
+managed_plugin_refresh = args.independent_plugins and bitwig.version in managed_plugin_refresh_archives and (
+    sha256(SOURCE/'Java'/'bitwig.jar') == managed_plugin_refresh_archives[bitwig.version])
 build_name = 'native-host-tunnel' if args.embedded_tunnel else 'native-host-device' if args.device else 'native-host'
 if args.embedded_tunnel and not args.embedded_engine: build_name += '-no-engine'
 if args.embedded_engine and not args.embedded_tunnel: build_name += '-engine'
@@ -255,7 +259,8 @@ if managed_plugin_refresh:
         classes = Path(scratch)
         classpath = ':'.join(str(APP/name) for name in ('bitwig.jar', 'libs.jar'))
         run(jdk_bin/'javac', '--release', '25', '-cp', classpath, '-d', classes,
-            ROOT/'probe/plugin-files/ManagedPluginRefresh.java')
+            ROOT/'probe/plugin-files/ManagedPluginRefresh.java',
+            ROOT/'probe/plugin-files'/bitwig.version/'PluginRefreshAccess.java')
         run(jdk_bin/'jar', '--create', '--file', APP/'ManagedPluginRefresh.jar', '-C', classes, '.')
 if args.grid_rate_overlay:
     with tempfile.TemporaryDirectory(dir=BUILD) as scratch:
