@@ -17,6 +17,7 @@ from nam_vst3 import NAM_BUNDLE, stage_nam, stage_nam_shader, stage_nam_runtime
 from fabfilter_clap import RELEASES, stage_fabfilter, stage_fabfilter_runtime, validate_fabfilter_sources
 from local_config import build_identity, jni_include_paths, selected_simulator, simulator_argument
 from status_row_inset import prepare_status_row_inset
+from inspector_drag_value import prepare_inspector_drag_value, supported as inspector_drag_value_supported
 from signed_dsp_dispatch import install_signed_dsp_dispatch
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--run',action='store_true',help='Install and launch the built Simulator host')
@@ -78,6 +79,7 @@ simulator = selected_simulator(parser, args.simulator) if args.run else None
 identity = build_identity(parser, args.device, args.embedded_engine)
 jni_headers = jni_include_paths(parser)
 SOURCE = bitwig.contents
+inspector_drag_value = bitwig.version == '6.1.10' and inspector_drag_value_supported(SOURCE/'Java'/'bitwig.jar')
 managed_plugin_refresh_archives = {
     '6.1.7': '6024752847797eb41e6fbc91e081211937931cc452a695ab78226321cefdac8d',
     '6.1.10': '813083ba09c3fa86f7d75062987413bac824d7a8544fc2ccebba6d53b534298e',
@@ -147,6 +149,9 @@ compat_sources = [ROOT/'native/compat/AppKit.m', ROOT/'native/compat/DesktopServ
 if args.independent_plugins or args.surge_editor_clap_include or args.ott_vst3 or args.nam_vst3 or fabfilter: compat_sources.append(ROOT/'native/compat/surge/EditorSurface.m')
 compat_defines = ['-DBW_VSTGUI_EDITOR=1'] if args.ott_vst3 or args.independent_plugins else []
 if args.surge_editor_clap_include: compat_defines.append('-DBW_JUCE_EDITOR=1')
+if inspector_drag_value:
+    compat_sources.append(ROOT/'native/compat/InspectorDragValue.m')
+    compat_defines.append('-DBW_INSPECTOR_DRAG_VALUE=1')
 if fabfilter or args.independent_plugins:
     compat_sources.extend(ROOT/'native/compat/fabfilter'/name for name in ('View.m', 'Menu.m'))
     compat_defines.append('-DBW_FABFILTER_EDITOR=1')
@@ -281,6 +286,8 @@ if args.embedded_engine:
         helper_path.parent.mkdir(parents=True,exist_ok=True)
         if not helper_path.is_symlink(): helper_path.symlink_to('../../../../../../Frameworks/BitwigPluginHost.bundle')
 for name in ['bitwig.jar','libs.jar']: shutil.copy2(SOURCE/'Java'/name,APP/name)
+if inspector_drag_value:
+    prepare_inspector_drag_value(SOURCE/'Java', APP/'InspectorDragValue.jar', Path(jni_headers[0]).parent/'bin')
 status_row_inset = False
 if bitwig.version == '6.1.10' or (args.device and bitwig.version == '6.1.7'):
     status_row_inset = prepare_status_row_inset(APP/'bitwig.jar', APP/'StatusRowInset.jar', bitwig.version)
@@ -368,6 +375,9 @@ if args.device:
     resources += [{'path':str(BUILD/'Assets.xcassets'),'buildPhase':'resources'}]
     resources += [{'path':str(APP/name),'buildPhase':'resources'} for name in ['bitwig.jar','libs.jar','native-imports.json']]
     java_defines = ['$(inherited)', 'FULL_BITWIG_HOST=1']
+    if inspector_drag_value:
+        resources.append({'path':str(APP/'InspectorDragValue.jar'),'buildPhase':'resources'})
+        java_defines.append('BW_INSPECTOR_DRAG_VALUE=1')
     if status_row_inset:
         resources.append({'path':str(APP/'StatusRowInset.jar'),'buildPhase':'resources'})
         java_defines.append('BW_STATUS_ROW_INSET=1')
@@ -479,6 +489,7 @@ PYSIGN'''
     print(BUILD/'DerivedData/Build/Products/Debug-iphoneos/BitwigNativeHost.app')
     raise SystemExit(0)
 java_defines = ['-DBW_STATUS_ROW_INSET=1'] if status_row_inset else []
+if inspector_drag_value: java_defines.append('-DBW_INSPECTOR_DRAG_VALUE=1')
 run(*CC,'-fobjc-arc','-DFULL_BITWIG_HOST',*java_defines,*[f'-I{path}' for path in jni_headers],'-framework','UIKit','-framework','Foundation','-framework','QuartzCore','-Wl,-rpath,@executable_path/Frameworks',ROOT/'probe/native-java.m','-o',APP/'BitwigNativeHost')
 run('codesign','--force','--sign','-',APP)
 if args.run:
