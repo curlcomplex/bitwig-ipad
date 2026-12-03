@@ -82,6 +82,10 @@ import AVFAudio
                 guard let identifier else {active=nil;started(0);return}
                 let pid=request.pid(identifier);currentPID=pid
                 processStarted(pid)
+                #if BW_STOCK_ENGINE_DEBUG
+                record(["phase":"starting with stock LLVM allocator","pid":pid,"arguments":arguments])
+                started(pid)
+                #else
                 record(["phase":"preparingJIT","pid":pid,"arguments":arguments])
                 // Return the real process now; its helper serves future compilations.
                 started(pid)
@@ -90,6 +94,7 @@ import AVFAudio
                     if success {record(["phase":"JIT service finished","pid":pid,"arguments":arguments])}
                     else {record(["phase":"failed","pid":pid,"error":"Engine JIT preparation failed"]);kill(pid,SIGTERM);started(0)}
                 }
+                #endif
             }}
         } catch {active=nil;record(["phase":"failed","error":error.localizedDescription]);completion(0)}
     }

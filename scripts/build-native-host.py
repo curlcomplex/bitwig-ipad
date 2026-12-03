@@ -23,6 +23,8 @@ simulator_argument(parser)
 parser.add_argument('--device',action='store_true',help='Build/sign the native iPad host with its embedded JIT helper')
 parser.add_argument('--embedded-tunnel',action='store_true',help='Include the local developer tunnel in the iPad app; configuration requires its setup button')
 parser.add_argument('--embedded-engine',action='store_true',help='Include the adapted audio engine in its own native extension process')
+parser.add_argument('--stock-engine-debug', action='store_true',
+                    help='Debug the embedded engine in Xcode using the original LLVM allocator')
 parser.add_argument('--grid-rate-overlay', action='store_true',
                     help='Stage the local Bitwig 6.1.7 Grid rate development classes')
 parser.add_argument('--independent-plugins', action='store_true', help='Include plug-in runtime support and import prepared folders on iPad')
@@ -58,6 +60,8 @@ if args.surge_editor_clap_include and (not (args.surge_clap or args.independent_
     parser.error('--surge-editor-clap-include needs plug-in support (--surge-clap or --independent-plugins) and the official CLAP SDK include directory')
 if args.embedded_tunnel and not args.device: parser.error('--embedded-tunnel requires --device')
 if args.embedded_engine and not args.device: parser.error('--embedded-engine requires --device')
+if args.stock_engine_debug and not args.embedded_engine:
+    parser.error('--stock-engine-debug requires --device and --embedded-engine')
 if args.run and args.device: parser.error('--run only applies to the Simulator host')
 simulator = selected_simulator(parser, args.simulator) if args.run else None
 identity = build_identity(parser, args.device, args.embedded_engine)
@@ -72,6 +76,7 @@ managed_plugin_refresh = args.independent_plugins and bitwig.version in managed_
 build_name = 'native-host-tunnel' if args.embedded_tunnel else 'native-host-device' if args.device else 'native-host'
 if args.embedded_tunnel and not args.embedded_engine: build_name += '-no-engine'
 if args.embedded_engine and not args.embedded_tunnel: build_name += '-engine'
+if args.stock_engine_debug: build_name += '-stock-llvm'
 if args.independent_plugins: build_name += '-independent-plugins'
 if args.grid_rate_overlay: build_name += '-grid-rate-overlay'
 if args.surge_clap: build_name += '-surge'
@@ -108,7 +113,10 @@ sdk_name='iphoneos' if args.device else 'iphonesimulator'
 SDK=Path(subprocess.check_output(['xcrun','--sdk',sdk_name,'--show-sdk-path'],text=True).strip())
 CC=['xcrun','--sdk',sdk_name,'clang','-target','arm64-apple-ios17.0'+('' if args.device else '-simulator'),'-isysroot',str(SDK),'-g']
 def run(*args): subprocess.run(list(map(str,args)),check=True)
-run(*CC,'-fobjc-arc','-dynamiclib',ROOT/'native/compat/Posix.m',ROOT/'native/compat/EngineJIT.m','-framework','Foundation','-Wl,-reexport-lSystem','-install_name','@rpath/libPosixBridge.dylib','-o',LIB/'libPosixBridge.dylib')
+posix_sources = [ROOT/'native/compat/Posix.m']
+if not args.stock_engine_debug:
+    posix_sources.append(ROOT/'native/compat/EngineJIT.m')
+run(*CC,'-fobjc-arc','-dynamiclib',*posix_sources,'-framework','Foundation','-Wl,-reexport-lSystem','-install_name','@rpath/libPosixBridge.dylib','-o',LIB/'libPosixBridge.dylib')
 compat=LIB/'libBitwigUIKit.dylib'
 frameworks=['UIKit','Foundation','CoreFoundation','CoreGraphics','QuartzCore','CoreServices','CoreVideo','GameController','Metal','UniformTypeIdentifiers']
 run(*CC,'-fno-objc-arc','-c',ROOT/'native/compat/Metal.m','-o',BUILD/'Metal.o')
@@ -365,7 +373,8 @@ PYSIGN'''
         info['NSMicrophoneUsageDescription'] = 'Use the iPad microphone or connected audio inputs in Bitwig Studio.'
         (APP/'Info.plist').write_bytes(plistlib.dumps(info))
         host=project['targets']['BitwigNativeHost']
-        host['sources'].append({'path':str(ROOT/'native/native-engine-jit.js'),'buildPhase':'resources'})
+        if not args.stock_engine_debug:
+            host['sources'].append({'path':str(ROOT/'native/native-engine-jit.js'),'buildPhase':'resources'})
         host['sources'] += [{'path':str(ROOT/'native/NativeEngineCoordinator.swift')},{'path':str(ROOT/'native/NativeEngineProcess.m')},{'path':str(ROOT/'native/NativeAudioOutput.m')},{'path':str(APP/'engine-entry.json'),'buildPhase':'resources'}]
         host['settings']['base']['OTHER_LDFLAGS'] += ['-framework','AVFAudio','-framework','AudioToolbox']
         host['settings']['base']['GCC_PREPROCESSOR_DEFINITIONS'].append('EMBEDDED_ENGINE=1')
@@ -383,6 +392,10 @@ PYSIGN'''
             'settings':{'base':{**common,'PRODUCT_BUNDLE_IDENTIFIER':info['CFBundleIdentifier']+'.engine',
                 'INFOPLIST_FILE':str(BUILD/'Engine-Info.plist'),'CODE_SIGN_ENTITLEMENTS':str(BUILD/'Engine.entitlements'),'CLANG_ENABLE_OBJC_ARC':'YES',
                 'APPLICATION_EXTENSION_API_ONLY':'YES','LD_RUNPATH_SEARCH_PATHS':'$(inherited) @executable_path/../../Frameworks'}}}
+        if args.stock_engine_debug:
+            host['settings']['base']['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = ['$(inherited)', 'BW_STOCK_ENGINE_DEBUG']
+            project['targets']['BitwigEngine']['settings']['base']['GCC_PREPROCESSOR_DEFINITIONS'] = [
+                '$(inherited)', 'BW_STOCK_ENGINE_DEBUG=1']
     if args.independent_plugins:
         host['sources'].append({'path':str(ROOT/'native/compat/PluginPackage.m')})
         host['settings']['base']['GCC_PREPROCESSOR_DEFINITIONS'].append('BW_INDEPENDENT_PLUGIN_FILES=1')

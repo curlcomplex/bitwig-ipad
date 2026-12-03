@@ -42,12 +42,16 @@ extern dispatch_source_t BWStartDSPProfile(const struct mach_header *header, NSS
         dispatch_resume(self.logCapture);
         for(NSString *name in environment){if([name hasPrefix:@"BITWIG_"]||[name hasPrefix:@"NITRO_"])setenv(name.UTF8String,environment[name].UTF8String,1);}
         setenv("BITWIG_ENGINE_CRASH_DUMP_FILE",[[documents stringByAppendingPathComponent:@"engine-crash.txt"] fileSystemRepresentation],1);
+#if BW_STOCK_ENGINE_DEBUG
+        fprintf(stdout,"Using original LLVM allocator\n");
+#else
         void *posix=dlopen([[host URLByAppendingPathComponent:@"Frameworks/libPosixBridge.dylib"] fileSystemRepresentation],RTLD_NOW|RTLD_LOCAL);
         bool (*prepare)(void)=posix?dlsym(posix,"BWPrepareEngineJIT"):NULL;
         if(!prepare||!prepare()){
             fprintf(stderr,"Engine executable-memory preparation failed\n");
             [self.context cancelRequestWithError:[NSError errorWithDomain:@"BitwigEngineJIT" code:1 userInfo:@{NSLocalizedDescriptionKey:@"Audio engine executable-memory preparation failed"}]];return;
         }
+#endif
         void *image=dlopen(path.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
         if(!image){const char *error=dlerror();result[@"error"]=error?@(error):@"Engine image did not load";}
         else {
@@ -57,10 +61,12 @@ extern dispatch_source_t BWStartDSPProfile(const struct mach_header *header, NSS
             uintptr_t offset=[metadata[@"entry_offset"] unsignedLongLongValue];const struct mach_header *header=NULL;
             for(uint32_t i=0;i<_dyld_image_count();i++)if([@(_dyld_get_image_name(i)) hasSuffix:@"/BitwigAudioEngine.bundle"]){header=_dyld_get_image_header(i);break;}
             if(header&&offset){
+#if !BW_STOCK_ENGINE_DEBUG
                 bool (*installMemory)(const void*)=dlsym(posix,"BWInstallEngineMemoryManager");
                 if(!installMemory||!installMemory(header)){
                     [self.context cancelRequestWithError:[NSError errorWithDomain:@"BitwigEngineJIT" code:2 userInfo:@{NSLocalizedDescriptionKey:@"LLVM code memory adaptation failed; see engine-jit-state.json"}]];return;
                 }
+#endif
                 dispatch_source_t profile = nil;
                 if ([input[@"bitwig.engine.profile"] boolValue]) {
                     setenv("BW_DSP_PROFILE", "1", 1);
