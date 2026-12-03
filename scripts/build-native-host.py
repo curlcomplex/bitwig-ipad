@@ -420,7 +420,7 @@ PYSIGN'''
             {'path':str(ROOT/'native/NativeTunnelCoordinator.swift')},
             {'path':str(ROOT/'native/LocalDevVPN-LICENSE.txt'),'buildPhase':'resources'}]
         host['dependencies'].append({'target':'BitwigTunnel','embed':True})
-        host['settings']['base']['SWIFT_ACTIVE_COMPILATION_CONDITIONS']=['$(inherited)','EMBEDDED_TUNNEL']
+        host['settings']['base'].setdefault('SWIFT_ACTIVE_COMPILATION_CONDITIONS', ['$(inherited)']).append('EMBEDDED_TUNNEL')
         tunnel_info={
             'CFBundleIdentifier':'$(PRODUCT_BUNDLE_IDENTIFIER)','CFBundleExecutable':'$(EXECUTABLE_NAME)',
             'CFBundleName':'$(PRODUCT_NAME)','CFBundlePackageType':'XPC!',
