@@ -28,8 +28,8 @@ class BitwigSource:
             version = plistlib.loads((self.contents / 'Info.plist').read_bytes())['CFBundleShortVersionString']
         except (OSError, ValueError, KeyError, plistlib.InvalidFileException) as error:
             parser.error(f'Cannot read Bitwig installation at {self.contents.parent}: {error}')
-        if version not in ('6.1.4', '6.1.7'):
-            parser.error(f'Expected Bitwig 6.1.4 or 6.1.7, found {version}')
+        if version not in ('6.1.4', '6.1.7', '6.1.10'):
+            parser.error(f'Expected Bitwig 6.1.4, 6.1.7, or 6.1.10, found {version}')
         path_key = hashlib.sha256(os.fsencode(self.contents)).hexdigest()[:16]
         self.build = ROOT / 'build' / version / path_key
         self.evidence = ROOT / 'evidence' / version / path_key

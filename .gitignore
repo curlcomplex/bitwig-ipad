@@ -23,6 +23,9 @@ __pycache__/
 !/scripts/analyze-dsp-profile.py
 !/scripts/audit-native-port.py
 !/scripts/build-native-host.py
+!/scripts/build-signed-dsp-catalog.py
+!/scripts/export-signed-dsp-catalog.py
+!/scripts/signed_dsp_dispatch.py
 !/scripts/build-native-engine-probe.py
 !/scripts/build-native-java-probe.py
 !/scripts/native-host-control.py

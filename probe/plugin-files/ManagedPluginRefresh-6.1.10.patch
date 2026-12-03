@@ -1,0 +1,31 @@
+--- ManagedPluginRefresh.java
++++ ManagedPluginRefresh.java
+@@ -1,3 +1,3 @@
+-import com.bitwig.flt.app.Hvv;
+-import com.bitwig.flt.prefs.EKq;
+-import com.bitwig.flt.prefs.Mv;
++import com.bitwig.flt.app.ZCd;
++import com.bitwig.flt.prefs.I2M;
++import com.bitwig.flt.prefs.htt;
+@@ -60 +60 @@
+-        drf app = drf.EO();
++        dqY app = dqY.qXe();
+@@ -67 +67 @@
+-        Hvv app = Hvv.mEL();
++        ZCd app = ZCd.z31();
+@@ -69,6 +69,6 @@
+-        var preferences = app.oHY();
+-        if (preferences == null || preferences.Fhl() == null) return;
+-        for (Object item : Mv.sCA.beI(preferences.Fhl())) {
+-            if (!(item instanceof EKq location)) continue;
+-            visitor.accept(location.ymo(), () -> {
+-                uz scanner = location.Bqk();
++        var preferences = app.Qlb();
++        if (preferences == null || preferences.xbu() == null) return;
++        for (Object item : I2M.oUy.sxw(preferences.xbu())) {
++            if (!(item instanceof htt location)) continue;
++            visitor.accept(location.byo(), () -> {
++                uC scanner = location.KvU();
+@@ -76 +76 @@
+-                scanner.beI(false, true);
++                scanner.sxw(false, true);

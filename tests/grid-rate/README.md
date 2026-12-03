@@ -1,6 +1,58 @@
 # Grid rate compatibility tests
 
-These offline tests use an original Bitwig Studio 6.1.7 installation and run its compiler and document codec in a disposable directory. They check exact source admission, source transformations, cache isolation, and the native device record codec. Runtime evidence is tracked separately below.
+These offline tests use original Bitwig Studio 6.1.7 or 6.1.10 installations and run the stock compiler and document codec in a disposable directory. They check exact source admission, source transformations, cache isolation, and the native device record codec. Runtime evidence is tracked separately below.
+
+## Bitwig Studio 6.1.10
+
+Set `BITWIG_APP` to the original 6.1.10 macOS app and `GRID_SCRATCH` to a new directory under the ignored build tree. With a Java 25 or later JDK on `PATH`:
+
+```sh
+jar="$BITWIG_APP/Contents/Java/bitwig.jar"
+classpath="$jar:$BITWIG_APP/Contents/Java/libs.jar"
+mkdir -p "$GRID_SCRATCH"/{tools,home,jni}
+ln -s "$BITWIG_APP/Contents/Frameworks/libbitwig-jni.jnilib"   "$GRID_SCRATCH/jni/libbitwig-jni.dylib"
+python3 probe/grid-rate/prepare.py "$BITWIG_APP" "$GRID_SCRATCH/overlay.jar"
+javac --release 25 -cp "$GRID_SCRATCH/overlay.jar:$classpath"   -d "$GRID_SCRATCH/tools" tests/grid-rate/6.1.10/*.java
+grid_java() {
+  java -Xverify:all --enable-native-access=ALL-UNNAMED -DinstallationRoot="$BITWIG_APP"     -Duser.home="$GRID_SCRATCH/home" -Djava.library.path="$GRID_SCRATCH/jni" "$@"
+}
+test_cp="$GRID_SCRATCH/tools:$classpath"
+overlay_cp="$GRID_SCRATCH/overlay.jar:$test_cp"
+grid_java -cp "$test_cp" VerifyGridPolicy stock-write "$GRID_SCRATCH"
+grid_java -cp "$overlay_cp" VerifyGridPolicy patched "$GRID_SCRATCH"
+grid_java -cp "$test_cp" VerifyGridPolicy stock "$GRID_SCRATCH"
+grid_java -cp "$overlay_cp" VerifyGridDevices "$BITWIG_APP" "$GRID_SCRATCH"
+grid_java -cp "$overlay_cp" VerifyGridSourceProfile "$GRID_SCRATCH/clock-quantize.nitrobin"
+grid_java -cp "$overlay_cp" GridCacheProof "$GRID_SCRATCH" "$GRID_SCRATCH/clock-quantize.nitrobin"
+```
+
+To test an older factory input, pass the original 6.1.7 installation to `VerifyGridDevices` and use a separate scratch directory. Keep the 6.1.10 compiler, overlay and installation root in that invocation and the subsequent source and cache checks.
+
+### Try the signed catalog in the iPad engine
+
+On an Apple silicon Mac with Xcode and a Java 25 or later JDK, build a catalog from a local stock app.
+
+```sh
+python3 tests/grid-rate/6.1.10/build-factory-signed-dsp-catalog.py \
+  "$BITWIG_APP" "$GRID_SCRATCH"
+```
+
+The factory build includes 1× and 4× at the default compiler configurations of 48 kHz/560, 48 kHz/256 and 44.1 kHz/256. Use `--configuration SAMPLE_RATE BLOCK_SIZE` to choose contexts, and add `--device-cache "$NITRO_CACHE"` to include entries captured from the target iPad. The headless loader omits the two CV Pitch I/O modules that require live hardware. Comb and Drunk Fold variants that need unlinked Nitro helpers are omitted with their symbol names reported.
+
+To build only from a device cache, copy the exact 6.1.10 Nitro directory and its partition version files to an ignored local build directory.
+
+```sh
+python3 scripts/export-signed-dsp-catalog.py "$NITRO_CACHE" "$GRID_SCRATCH/catalog"
+python3 scripts/build-signed-dsp-catalog.py "$GRID_SCRATCH/catalog/manifest.json" "$GRID_SCRATCH/catalog.a"
+```
+
+The catalog verifies the SHA-256 of each original IR file before compilation. It uses exact IR and callback matches, including the compiler's settings for rate, block size and routing.
+
+Add `--signed-dsp-catalog "$GRID_SCRATCH/catalog.a"` to the normal 6.1.10 device build with an embedded engine. The builder adapts only the pinned local engine copy before signing. It preserves stock processing metadata and supplies already-signed DSP callbacks at Nitro initialization. Any graph change that emits new compiler IR needs a newly built catalog entry. An absent entry returns the engine's compile failure.
+
+For a development capture, add `--capture-signed-dsp-misses` to the same build. The engine extension writes the exact IR and its cache key into `Documents/SignedDspMisses`. Match the key against the corresponding serialized compiler cache entry to recover its callback metadata. The catalog build checks native dependencies at link time and reports unresolved symbols.
+
+## Bitwig Studio 6.1.7
 
 Use a Java 25 or later JDK. Supply `BITWIG_APP` as the original app bundle path and `GRID_SCRATCH` as a fresh writable directory under the ignored local build tree. Copy no Bitwig input, extracted class, compiled IR, or test output into the source tree.
 
@@ -50,9 +102,9 @@ BML_TRACE_ENABLED=0 \
 
 The helper JAR and individual patched files are generated from your local copy. The command leaves that app bundle untouched. The Inspector exposes the **DSP rate** choice when the complete graph qualifies for the overlay. The default is 4×.
 
-For an opt-in iPad development package, add `--grid-rate-overlay` to the existing `build-native-host.py --device --embedded-engine` invocation with local 6.1.7. It adds a separate class overlay resource ahead of the unchanged copied stock JAR. Ordinary builds keep their existing classpath.
+For an opt-in iPad development package, add `--grid-rate-overlay` to the existing `build-native-host.py --device --embedded-engine` invocation with the exact local 6.1.7 or 6.1.10 build. It adds a separate class overlay resource ahead of the unchanged copied stock JAR. Ordinary builds keep their existing classpath.
 
-## Coverage and runtime evidence
+## Coverage and runtime evidence from 6.1.7
 
 The overlay targets the exact stock 6.1.7 source set for Poly Grid, FX Grid and Note Grid. The source audit classified 233 stock module definitions and materialized 118 distinct transformed source inputs. This measures source coverage. The same-process compiler test covers cache separation and byte-identical restored stock IR for the inputs it exercises.
 

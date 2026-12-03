@@ -17,14 +17,21 @@ from nam_vst3 import NAM_BUNDLE, stage_nam, stage_nam_shader, stage_nam_runtime
 from fabfilter_clap import RELEASES, stage_fabfilter, stage_fabfilter_runtime, validate_fabfilter_sources
 from local_config import build_identity, jni_include_paths, selected_simulator, simulator_argument
 from status_row_inset import prepare_status_row_inset
+from signed_dsp_dispatch import install_signed_dsp_dispatch
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--run',action='store_true',help='Install and launch the built Simulator host')
 simulator_argument(parser)
 parser.add_argument('--device',action='store_true',help='Build/sign the native iPad host with its embedded JIT helper')
 parser.add_argument('--embedded-tunnel',action='store_true',help='Include the local developer tunnel in the iPad app; configuration requires its setup button')
 parser.add_argument('--embedded-engine',action='store_true',help='Include the adapted audio engine in its own native extension process')
+parser.add_argument('--stock-engine-debug', action='store_true',
+                    help='Debug the embedded engine in Xcode using the original LLVM allocator')
+parser.add_argument('--signed-dsp-catalog', type=Path,
+                    help='Use a prebuilt signed-DSP catalog with the local Bitwig 6.1.10 iPad engine')
+parser.add_argument('--capture-signed-dsp-misses', action='store_true',
+                    help='Save missing signed DSP entries in the engine extension Documents folder')
 parser.add_argument('--grid-rate-overlay', action='store_true',
-                    help='Stage the local Bitwig 6.1.7 Grid rate development classes')
+                    help='Stage the local Bitwig 6.1.7 or 6.1.10 Grid rate development classes')
 parser.add_argument('--independent-plugins', action='store_true', help='Include plug-in runtime support and import prepared folders on iPad')
 parser.add_argument('--surge-clap', type=Path, help='Include the supported local Surge XT 1.3.4 desktop CLAP')
 parser.add_argument('--surge-editor-clap-include', type=Path, help='Enable the experimental Surge editor using the official CLAP SDK include directory')
@@ -34,8 +41,8 @@ parser.add_argument('--nam-vst3', type=Path, help='Include the supported local N
 parser.add_argument('--fabfilter-clap', type=Path, action='append', default=[],
                     help='Include a supported FabFilter desktop CLAP bundle (repeatable)')
 bitwig=BitwigSource(parser);args=bitwig.args
-if args.grid_rate_overlay and not (args.device and args.embedded_engine and bitwig.version == '6.1.7'):
-    parser.error('--grid-rate-overlay requires Bitwig 6.1.7 with --device and --embedded-engine')
+if args.grid_rate_overlay and not (args.device and args.embedded_engine and bitwig.version in ('6.1.7', '6.1.10')):
+    parser.error('--grid-rate-overlay requires Bitwig 6.1.7 or 6.1.10 with --device and --embedded-engine')
 if args.fabfilter_clap and not (args.device and args.embedded_engine):
     parser.error('--fabfilter-clap requires --device and --embedded-engine')
 try:
@@ -58,16 +65,30 @@ if args.surge_editor_clap_include and (not (args.surge_clap or args.independent_
     parser.error('--surge-editor-clap-include needs plug-in support (--surge-clap or --independent-plugins) and the official CLAP SDK include directory')
 if args.embedded_tunnel and not args.device: parser.error('--embedded-tunnel requires --device')
 if args.embedded_engine and not args.device: parser.error('--embedded-engine requires --device')
+if args.stock_engine_debug and not args.embedded_engine:
+    parser.error('--stock-engine-debug requires --device and --embedded-engine')
+if args.signed_dsp_catalog and not (
+        args.device and args.embedded_engine and bitwig.version == '6.1.10'
+        and not args.stock_engine_debug and args.signed_dsp_catalog.is_file()):
+    parser.error('--signed-dsp-catalog requires --device --embedded-engine, Bitwig 6.1.10, and a catalog archive')
+if args.capture_signed_dsp_misses and not args.signed_dsp_catalog:
+    parser.error('--capture-signed-dsp-misses requires --signed-dsp-catalog')
 if args.run and args.device: parser.error('--run only applies to the Simulator host')
 simulator = selected_simulator(parser, args.simulator) if args.run else None
 identity = build_identity(parser, args.device, args.embedded_engine)
 jni_headers = jni_include_paths(parser)
 SOURCE = bitwig.contents
-managed_plugin_refresh = args.independent_plugins and bitwig.version == '6.1.7' and (
-    sha256(SOURCE/'Java'/'bitwig.jar') == '6024752847797eb41e6fbc91e081211937931cc452a695ab78226321cefdac8d')
+managed_plugin_refresh_archives = {
+    '6.1.7': '6024752847797eb41e6fbc91e081211937931cc452a695ab78226321cefdac8d',
+    '6.1.10': '813083ba09c3fa86f7d75062987413bac824d7a8544fc2ccebba6d53b534298e',
+}
+managed_plugin_refresh = args.independent_plugins and bitwig.version in managed_plugin_refresh_archives and (
+    sha256(SOURCE/'Java'/'bitwig.jar') == managed_plugin_refresh_archives[bitwig.version])
 build_name = 'native-host-tunnel' if args.embedded_tunnel else 'native-host-device' if args.device else 'native-host'
 if args.embedded_tunnel and not args.embedded_engine: build_name += '-no-engine'
 if args.embedded_engine and not args.embedded_tunnel: build_name += '-engine'
+if args.stock_engine_debug: build_name += '-stock-llvm'
+if args.signed_dsp_catalog: build_name += '-signed-dsp'
 if args.independent_plugins: build_name += '-independent-plugins'
 if args.grid_rate_overlay: build_name += '-grid-rate-overlay'
 if args.surge_clap: build_name += '-surge'
@@ -104,7 +125,14 @@ sdk_name='iphoneos' if args.device else 'iphonesimulator'
 SDK=Path(subprocess.check_output(['xcrun','--sdk',sdk_name,'--show-sdk-path'],text=True).strip())
 CC=['xcrun','--sdk',sdk_name,'clang','-target','arm64-apple-ios17.0'+('' if args.device else '-simulator'),'-isysroot',str(SDK),'-g']
 def run(*args): subprocess.run(list(map(str,args)),check=True)
-run(*CC,'-fobjc-arc','-dynamiclib',ROOT/'native/compat/Posix.m',ROOT/'native/compat/EngineJIT.m','-framework','Foundation','-Wl,-reexport-lSystem','-install_name','@rpath/libPosixBridge.dylib','-o',LIB/'libPosixBridge.dylib')
+posix_sources = [ROOT/'native/compat/Posix.m']
+if not (args.stock_engine_debug or args.signed_dsp_catalog):
+    posix_sources.append(ROOT/'native/compat/EngineJIT.m')
+run(*CC,'-fobjc-arc','-dynamiclib',*posix_sources,'-framework','Foundation','-Wl,-reexport-lSystem','-install_name','@rpath/libPosixBridge.dylib','-o',LIB/'libPosixBridge.dylib')
+if args.signed_dsp_catalog:
+    run(*CC, '-fobjc-arc', '-dynamiclib', ROOT/'native/SignedDspCatalogBridge.m',
+        '-framework', 'Foundation', '-Xlinker', '-force_load', '-Xlinker', args.signed_dsp_catalog,
+        '-install_name', '@rpath/libBitwigSignedDsp.dylib', '-o', LIB/'libBitwigSignedDsp.dylib')
 compat=LIB/'libBitwigUIKit.dylib'
 frameworks=['UIKit','Foundation','CoreFoundation','CoreGraphics','QuartzCore','CoreServices','CoreVideo','GameController','Metal','UniformTypeIdentifiers']
 run(*CC,'-fno-objc-arc','-c',ROOT/'native/compat/Metal.m','-o',BUILD/'Metal.o')
@@ -231,6 +259,8 @@ if args.nam_vst3 and (APP/'Frameworks'/NAM_BUNDLE).exists():
 shutil.copytree(LIB,APP/'Frameworks',dirs_exist_ok=True)
 if args.embedded_engine:
     shutil.copy2(engine_bundle,APP/'Frameworks'/engine_bundle.name)
+    if args.signed_dsp_catalog:
+        install_signed_dsp_dispatch(APP/'Frameworks'/engine_bundle.name, ROOT/'native/SignedDspDispatch.txt')
     if plugin_metadata:
         local_engine=APP/'Frameworks'/engine_bundle.name
         run('xcrun','install_name_tool','-change','/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation',
@@ -245,17 +275,22 @@ if args.embedded_engine:
         if not helper_path.is_symlink(): helper_path.symlink_to('../../../../../../Frameworks/BitwigPluginHost.bundle')
 for name in ['bitwig.jar','libs.jar']: shutil.copy2(SOURCE/'Java'/name,APP/name)
 status_row_inset = False
-if args.device and bitwig.version == '6.1.7':
-    status_row_inset = prepare_status_row_inset(APP/'bitwig.jar', APP/'StatusRowInset.jar')
+if bitwig.version == '6.1.10' or (args.device and bitwig.version == '6.1.7'):
+    status_row_inset = prepare_status_row_inset(APP/'bitwig.jar', APP/'StatusRowInset.jar', bitwig.version)
     if not status_row_inset:
         print('Stock status-row layout differs; keeping its original margins')
 if managed_plugin_refresh:
     jdk_bin = Path(jni_headers[0]).parent/'bin'
     with tempfile.TemporaryDirectory(dir=BUILD) as scratch:
-        classes = Path(scratch)
+        classes = Path(scratch)/'classes'
+        classes.mkdir()
         classpath = ':'.join(str(APP/name) for name in ('bitwig.jar', 'libs.jar'))
-        run(jdk_bin/'javac', '--release', '25', '-cp', classpath, '-d', classes,
-            ROOT/'probe/plugin-files/ManagedPluginRefresh.java')
+        refresh_sources = ROOT/'probe/plugin-files'
+        source = refresh_sources/'ManagedPluginRefresh.java'
+        if bitwig.version == '6.1.10':
+            source = Path(shutil.copy2(source, scratch))
+            run('patch', '-fs', '-F', '0', source, refresh_sources/'ManagedPluginRefresh-6.1.10.patch')
+        run(jdk_bin/'javac', '--release', '25', '-cp', classpath, '-d', classes, source)
         run(jdk_bin/'jar', '--create', '--file', APP/'ManagedPluginRefresh.jar', '-C', classes, '.')
 if args.grid_rate_overlay:
     with tempfile.TemporaryDirectory(dir=BUILD) as scratch:
@@ -360,7 +395,8 @@ PYSIGN'''
         info['NSMicrophoneUsageDescription'] = 'Use the iPad microphone or connected audio inputs in Bitwig Studio.'
         (APP/'Info.plist').write_bytes(plistlib.dumps(info))
         host=project['targets']['BitwigNativeHost']
-        host['sources'].append({'path':str(ROOT/'native/native-engine-jit.js'),'buildPhase':'resources'})
+        if not (args.stock_engine_debug or args.signed_dsp_catalog):
+            host['sources'].append({'path':str(ROOT/'native/native-engine-jit.js'),'buildPhase':'resources'})
         host['sources'] += [{'path':str(ROOT/'native/NativeEngineCoordinator.swift')},{'path':str(ROOT/'native/NativeEngineProcess.m')},{'path':str(ROOT/'native/NativeAudioOutput.m')},{'path':str(APP/'engine-entry.json'),'buildPhase':'resources'}]
         host['settings']['base']['OTHER_LDFLAGS'] += ['-framework','AVFAudio','-framework','AudioToolbox']
         host['settings']['base']['GCC_PREPROCESSOR_DEFINITIONS'].append('EMBEDDED_ENGINE=1')
@@ -378,6 +414,17 @@ PYSIGN'''
             'settings':{'base':{**common,'PRODUCT_BUNDLE_IDENTIFIER':info['CFBundleIdentifier']+'.engine',
                 'INFOPLIST_FILE':str(BUILD/'Engine-Info.plist'),'CODE_SIGN_ENTITLEMENTS':str(BUILD/'Engine.entitlements'),'CLANG_ENABLE_OBJC_ARC':'YES',
                 'APPLICATION_EXTENSION_API_ONLY':'YES','LD_RUNPATH_SEARCH_PATHS':'$(inherited) @executable_path/../../Frameworks'}}}
+        if args.stock_engine_debug:
+            host['settings']['base']['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = ['$(inherited)', 'BW_STOCK_ENGINE_DEBUG']
+            project['targets']['BitwigEngine']['settings']['base']['GCC_PREPROCESSOR_DEFINITIONS'] = [
+                '$(inherited)', 'BW_STOCK_ENGINE_DEBUG=1']
+        if args.signed_dsp_catalog:
+            host['settings']['base']['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = ['$(inherited)', 'BW_SIGNED_DSP']
+            project['targets']['BitwigEngine']['settings']['base']['GCC_PREPROCESSOR_DEFINITIONS'] = [
+                '$(inherited)', 'BW_SIGNED_DSP=1']
+            if args.capture_signed_dsp_misses:
+                project['targets']['BitwigEngine']['settings']['base']['GCC_PREPROCESSOR_DEFINITIONS'].append(
+                    'BW_CAPTURE_SIGNED_DSP_MISSES=1')
     if args.independent_plugins:
         host['sources'].append({'path':str(ROOT/'native/compat/PluginPackage.m')})
         host['settings']['base']['GCC_PREPROCESSOR_DEFINITIONS'].append('BW_INDEPENDENT_PLUGIN_FILES=1')
@@ -402,7 +449,7 @@ PYSIGN'''
             {'path':str(ROOT/'native/NativeTunnelCoordinator.swift')},
             {'path':str(ROOT/'native/LocalDevVPN-LICENSE.txt'),'buildPhase':'resources'}]
         host['dependencies'].append({'target':'BitwigTunnel','embed':True})
-        host['settings']['base']['SWIFT_ACTIVE_COMPILATION_CONDITIONS']=['$(inherited)','EMBEDDED_TUNNEL']
+        host['settings']['base'].setdefault('SWIFT_ACTIVE_COMPILATION_CONDITIONS', ['$(inherited)']).append('EMBEDDED_TUNNEL')
         tunnel_info={
             'CFBundleIdentifier':'$(PRODUCT_BUNDLE_IDENTIFIER)','CFBundleExecutable':'$(EXECUTABLE_NAME)',
             'CFBundleName':'$(PRODUCT_NAME)','CFBundlePackageType':'XPC!',
@@ -424,7 +471,8 @@ PYSIGN'''
     run('xcodebuild','-project',BUILD/'BitwigNativeHost.xcodeproj','-scheme','BitwigNativeHost','-configuration','Debug','-sdk','iphoneos','-destination','generic/platform=iOS','-derivedDataPath',BUILD/'DerivedData','-jobs','4','-allowProvisioningUpdates','build')
     print(BUILD/'DerivedData/Build/Products/Debug-iphoneos/BitwigNativeHost.app')
     raise SystemExit(0)
-run(*CC,'-fobjc-arc','-DFULL_BITWIG_HOST',*[f'-I{path}' for path in jni_headers],'-framework','UIKit','-framework','Foundation','-framework','QuartzCore','-Wl,-rpath,@executable_path/Frameworks',ROOT/'probe/native-java.m','-o',APP/'BitwigNativeHost')
+java_defines = ['-DBW_STATUS_ROW_INSET=1'] if status_row_inset else []
+run(*CC,'-fobjc-arc','-DFULL_BITWIG_HOST',*java_defines,*[f'-I{path}' for path in jni_headers],'-framework','UIKit','-framework','Foundation','-framework','QuartzCore','-Wl,-rpath,@executable_path/Frameworks',ROOT/'probe/native-java.m','-o',APP/'BitwigNativeHost')
 run('codesign','--force','--sign','-',APP)
 if args.run:
     subprocess.run(['xcrun','simctl','terminate',simulator,info['CFBundleIdentifier']],capture_output=True)

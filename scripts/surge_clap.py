@@ -11,7 +11,10 @@ from pathlib import Path
 BUNDLE_NAME = 'Surge XT.clap'
 PLUGIN_ID = 'org.surge-synth-team.surge-xt'
 HELPER_PATH = Path('MacOS/Bitwig Plug-in Host ARM64-NEON.app/Contents/MacOS/BitwigPluginHost-ARM64-NEON')
-HELPER_SHA256 = '4c6b0ad2cd443a1362cfed13152921d0b9921fbeeeea436761a6aa69fb684195'
+HELPER_SHA256 = {
+    '4c6b0ad2cd443a1362cfed13152921d0b9921fbeeeea436761a6aa69fb684195',  # 6.1.7
+    'db143339b0d9fbb4170feda297079511a56beb33667f4788c966f2885290c42e',  # 6.1.10
+}
 BIN = Path('Contents/MacOS/Surge XT')
 DEVICE_IMAGE = 'SurgeXT.bundle'
 VERSION = '1.3.4'
@@ -137,8 +140,8 @@ def adapt_image(data, *, editor=False, imports=EDITOR_IMPORTS):
 
 def stage_metadata_helper(contents, lib, build):
     source = contents / HELPER_PATH
-    if digest(source) != HELPER_SHA256:
-        raise ValueError('Expected official Bitwig 6.1.7 ARM64 Plug-in Host')
+    if digest(source) not in HELPER_SHA256:
+        raise ValueError('Expected official Bitwig 6.1.7 or 6.1.10 ARM64 Plug-in Host')
     data = bytearray(source.read_bytes())
     count = struct.unpack_from('<I', data, 16)[0]
     position = 32
