@@ -12,7 +12,7 @@ from local_config import bundle_prefix
 
 root=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser(description=__doc__)
-parser.add_argument('action',choices=['inspect','click','right-click','engine'])
+parser.add_argument('action',choices=['inspect','click','right-click','insert-text','engine'])
 parser.add_argument('--device-id',default=os.environ.get('BITWIG_DEVICE_ID'),help='Trusted iPad identifier, or BITWIG_DEVICE_ID')
 parser.add_argument('--simulator', help='Booted Simulator identifier for the local development host')
 parser.add_argument('--port',type=int,default=0)
@@ -21,11 +21,16 @@ parser.add_argument('--x',type=float,default=0)
 parser.add_argument('--y',type=float,default=0)
 parser.add_argument('--count',type=int,choices=[1,2],default=1)
 parser.add_argument('--hold',type=float,default=0.1)
+parser.add_argument('--text',help='Text to deliver to the active editor with insert-text')
 args=parser.parse_args()
+if args.action == 'insert-text' and args.text is None:
+    parser.error("insert-text requires --text")
 if not args.device_id and not args.simulator:
     parser.error("Set --simulator, --device-id or BITWIG_DEVICE_ID")
 bundle = bundle_prefix(parser, explicit=not args.simulator) + '.nativehost'
 command={key: getattr(args, key) for key in ('action', 'title', 'x', 'y', 'count', 'hold', 'port')}
+if args.action == 'insert-text':
+    command['text'] = args.text
 command['id']=str(uuid.uuid4())
 if args.simulator:
     container = subprocess.check_output(['xcrun', 'simctl', 'get_app_container', args.simulator, bundle, 'data'],

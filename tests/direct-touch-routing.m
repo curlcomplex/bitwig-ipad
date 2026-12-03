@@ -2,7 +2,7 @@
 #import <UIKit/UIKit.h>
 #include <assert.h>
 
-@interface NSView : UIView
+@interface NSView : UIView <UIKeyInput>
 - (BOOL)handleHardwarePress:(UIPress *)press down:(BOOL)down;
 - (void)cancelHardwareKeys;
 @end
@@ -18,6 +18,7 @@
 @property(nonatomic, readonly) NSInteger type, buttonNumber;
 @property(nonatomic, readonly) unsigned short keyCode;
 @property(nonatomic, readonly) BOOL isARepeat;
+@property(nonatomic, readonly) NSString *characters;
 @property(nonatomic, readonly) NSString *charactersIgnoringModifiers;
 + (NSUInteger)pressedMouseButtons;
 + (CGPoint)mouseLocation;
@@ -68,6 +69,7 @@
 @property(nonatomic, strong) UIWindow *testWindow;
 @property(nonatomic) NSUInteger mouseMoves, mouseDowns, mouseUps, mouseDrags;
 @property(nonatomic, strong) NSMutableArray<NSEvent *> *secondaryEvents, *keyEvents;
+@property(nonatomic, copy) NSString *insertedText;
 @end
 @implementation TestView
 - (UIWindow *)window { return self.testWindow; }
@@ -82,6 +84,7 @@
 - (void)keyDown:(NSEvent *)event { [self.keyEvents addObject:event]; }
 - (void)keyUp:(NSEvent *)event { [self.keyEvents addObject:event]; }
 - (void)flagsChanged:(NSEvent *)event { [self.keyEvents addObject:event]; }
+- (void)insertText:(NSString *)text replacementRange:(NSRange)range { self.insertedText = text; }
 @end
 
 @interface TestTouch : NSObject
@@ -175,6 +178,36 @@ static void testHardware(TestView *view) {
     [view cancelHardwareKeys];
     assert([view handleHardwarePress:(id)chord down:NO]);
     assert(view.keyEvents.count == beforeCaps + 2);
+}
+
+static void testReturn(TestView *view) {
+    [view.keyEvents removeAllObjects];
+    NSString *text = @"Piano\nLead";
+    [view insertText:text];
+    assert([view.insertedText isEqualToString:text] && view.keyEvents.count == 0);
+
+    for (NSString *newline in @[@"\n", @"\r"]) {
+        [view insertText:newline];
+        assert([view.insertedText isEqualToString:text]);
+        assert(view.keyEvents.count == 2);
+        assert(view.keyEvents[0].type == 10 && view.keyEvents[1].type == 11);
+        for (NSEvent *event in view.keyEvents) {
+            assert(event.keyCode == 36 && event.modifierFlags == 0 && !event.isARepeat);
+            assert([event.characters isEqualToString:@"\r"]);
+            assert([event.charactersIgnoringModifiers isEqualToString:@"\r"]);
+        }
+        [view.keyEvents removeAllObjects];
+    }
+
+    TestPress *press = [TestPress new];
+    press.key = [TestKey new];
+    press.key.keyCode = UIKeyboardHIDUsageKeyboardReturnOrEnter;
+    press.key.characters = press.key.charactersIgnoringModifiers = @"\r";
+    assert([view handleHardwarePress:(id)press down:YES]);
+    assert([view handleHardwarePress:(id)press down:NO]);
+    assert(view.keyEvents.count == 2);
+    assert(view.keyEvents[0].type == 10 && view.keyEvents[0].keyCode == 36);
+    assert(view.keyEvents[1].type == 11 && view.keyEvents[1].keyCode == 36);
 }
 
 @interface UIWindow (DesktopDragTest)
@@ -375,7 +408,8 @@ int main(void) {
         [view touchesEnded:(id)[NSSet setWithObject:left] withEvent:nil];
         assert(recognizer.deliveries.count == 7 && view.mouseUps == 1);
         testHardware(view);
+        testReturn(view);
         testDesktopDrag();
-        puts("Direct touch, popup drag, hardware keys and primary/secondary pointer routing passed");
+        puts("Direct touch, popup drag, keyboard and primary/secondary pointer routing passed");
     }
 }
