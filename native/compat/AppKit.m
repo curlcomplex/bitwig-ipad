@@ -548,15 +548,31 @@ BW_TRACE_MISSING_SELECTOR
 - (BOOL)hasText { return textInputActive; }
 - (UITextAutocorrectionType)autocorrectionType { return UITextAutocorrectionTypeNo; }
 - (UITextAutocapitalizationType)autocapitalizationType { return UITextAutocapitalizationTypeNone; }
+- (void)sendSoftwareKey:(UIKeyboardHIDUsage)usage characters:(NSString *)characters {
+    const SEL selectors[] = {@selector(keyDown:), @selector(keyUp:)};
+    for (NSUInteger edge = 0; edge < 2; edge++) {
+        if (![self respondsToSelector:selectors[edge]]) continue;
+        NSEvent *event = [NSEvent new];
+        event.window = self.window;
+        event.keyCode = (unsigned short)BWMacVirtualKey(usage);
+        event.characters = event.charactersIgnoringModifiers = characters;
+        event.timestamp = NSProcessInfo.processInfo.systemUptime;
+        event.type = edge == 0 ? 10 : 11;
+        deliverEvent(self, selectors[edge], event);
+    }
+}
 - (void)insertText:(NSString*)text {
+    // UIKit delivers the software Return key as text. Bitwig commits edits
+    // through its AppKit Return key handler.
+    if ([text isEqualToString:@"\n"] || [text isEqualToString:@"\r"]) {
+        [self sendSoftwareKey:UIKeyboardHIDUsageKeyboardReturnOrEnter characters:@"\r"];
+        return;
+    }
     if([self respondsToSelector:@selector(insertText:replacementRange:)])
         ((void(*)(id,SEL,id,NSRange))objc_msgSend)(self,@selector(insertText:replacementRange:),text,NSMakeRange(NSNotFound,0));
 }
 - (void)deleteBackward {
-    NSEvent *event=[NSEvent new];event.window=self.window;event.keyCode=51;event.characters=@"\177";event.charactersIgnoringModifiers=@"\177";event.timestamp=NSProcessInfo.processInfo.systemUptime;event.type=10;
-    if([self respondsToSelector:@selector(keyDown:)])deliverEvent(self,@selector(keyDown:),event);
-    NSEvent *up=[NSEvent new];up.window=self.window;up.keyCode=51;up.characters=@"\177";up.charactersIgnoringModifiers=@"\177";up.timestamp=NSProcessInfo.processInfo.systemUptime;up.type=11;
-    if([self respondsToSelector:@selector(keyUp:)])deliverEvent(self,@selector(keyUp:),up);
+    [self sendSoftwareKey:UIKeyboardHIDUsageKeyboardDeleteOrBackspace characters:@"\177"];
 }
 - (id)inputContext { return textInputActive?((id(*)(id,SEL))objc_msgSend)(NSClassFromString(@"NSTextInputContext"),@selector(currentInputContext)):nil; }
 - (NSArray*)trackingAreas { return self.tracking.copy ?: @[]; }
@@ -1983,8 +1999,7 @@ void BWUIKitBuildMenu(id<UIMenuBuilder> builder) {
     NSMenu *menu=[NSApp mainMenu];if(menu)[builder insertChildMenu:[menu uiMenu] atEndOfMenuForIdentifier:UIMenuRoot];
 }
 
-// Explicitly enabled development input, confined to our Bitwig windows. This
-// exercises the original mouse handlers; it is not a hardware-touch test.
+// Explicitly enabled development input for the Bitwig mouse and text handlers.
 
 void BWUIKitPollTestInput(void) {
     NSString *documents=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
@@ -2027,6 +2042,14 @@ void BWUIKitPollTestInput(void) {
     }
     result[@"delete_key_translation"]=@(((NSUInteger(*)(id,SEL,NSUInteger,id))objc_msgSend)(NSObject.class,@selector(translateKeyCode:withCharacters:),51,@"\177"));
     if([command[@"action"] isEqual:@"inspect"])result[@"ok"]=@YES;
+    else if ([command[@"action"] isEqual:@"insert-text"]) {
+        NSView *view = textInputView;
+        id text = command[@"text"];
+        if (textInputActive && view.isFirstResponder && [text isKindOfClass:NSString.class]) {
+            [view insertText:text];
+            result[@"ok"] = @YES;
+        }
+    }
     else if([command[@"action"] isEqual:@"engine"]){
         Class coordinator=NSClassFromString(@"NativeEngineCoordinator");
         SEL start=NSSelectorFromString(@"startWithArguments:environment:completion:");
