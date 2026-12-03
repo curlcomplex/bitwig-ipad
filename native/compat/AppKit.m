@@ -5,6 +5,9 @@
 #import <UIKit/UIKit.h>
 #import "Trace.h"
 #import "HardwareKeys.h"
+#if BW_INSPECTOR_DRAG_VALUE
+#import "InspectorDragValue.h"
+#endif
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -768,12 +771,20 @@ BW_TRACE_MISSING_SELECTOR
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     currentModifierFlags = event.modifierFlags;
     [self becomeFirstResponder];
+#if BW_INSPECTOR_DRAG_VALUE
+    Class bitwigView = NSClassFromString(@"BWView");
+    BWInspectorDragBegin(self, touches, [self isKindOfClass:bitwigView] && self.window &&
+                         !self.mouseTouch && !self.touchRoutes.count && !BWIsCocoaPopupView(self));
+#endif
     [self beginContacts:touches buttonMask:event.buttonMask];
     [self dispatchContacts:touches event:event phase:BWTouchBegan];
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     currentModifierFlags = event.modifierFlags;
+#if BW_INSPECTOR_DRAG_VALUE
+    BWInspectorDragMove(self, touches);
+#endif
     [self dispatchContacts:touches event:event phase:BWTouchMoved];
     if (self.mouseTouch && [touches containsObject:self.mouseTouch]) {
         if (self.secondaryMouseTouch) [self sendTouch:self.mouseTouch selector:@selector(rightMouseDragged:) type:7];
@@ -783,6 +794,9 @@ BW_TRACE_MISSING_SELECTOR
 
 - (void)finishContacts:(NSSet<UITouch *> *)touches event:(UIEvent *)event cancelled:(BOOL)cancelled {
     currentModifierFlags = event.modifierFlags;
+#if BW_INSPECTOR_DRAG_VALUE
+    BWInspectorDragEnd(self, touches);
+#endif
     UITouch *mouse = self.mouseTouch;
     BOOL secondary = self.secondaryMouseTouch;
     if (mouse && [touches containsObject:mouse]) {
@@ -802,6 +816,9 @@ BW_TRACE_MISSING_SELECTOR
 }
 
 - (void)cancelActiveContacts {
+#if BW_INSPECTOR_DRAG_VALUE
+    BWInspectorDragCancel(self);
+#endif
     NSMutableSet<UITouch *> *active = [NSMutableSet setWithArray:self.touchRoutes.keyEnumerator.allObjects ?: @[]];
     if (self.mouseTouch) [active addObject:self.mouseTouch];
     if (self.endingTouches) [active minusSet:self.endingTouches];

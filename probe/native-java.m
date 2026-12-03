@@ -308,6 +308,17 @@ static void setIOSTextInputSession(JNIEnv *env,jclass cls,jobject session) {
 }
 #endif
 
+#if BW_INSPECTOR_DRAG_VALUE
+static void (*showInspectorDragValue)(NSString *, uint64_t);
+static void showIOSInspectorDragValue(JNIEnv *env, jclass cls, jstring value, jlong eventTime) {
+    const jchar *text = (*env)->GetStringChars(env, value, NULL);
+    if (!text) return;
+    NSString *display = [[NSString alloc] initWithCharacters:text length:(NSUInteger)(*env)->GetStringLength(env, value)];
+    (*env)->ReleaseStringChars(env, value, text);
+    showInspectorDragValue(display, (uint64_t)eventTime);
+}
+#endif
+
 #ifdef FULL_BITWIG_HOST
 static void BWPostStartupStatus(NSString *phase, NSString *message) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -456,6 +467,15 @@ static void runJava(void) {
 #endif
     NSString *appBundle = NSBundle.mainBundle.bundlePath;
     NSString *classpath = [NSString stringWithFormat:@"%@/bitwig.jar:%@/libs.jar", appBundle, appBundle];
+#if BW_INSPECTOR_DRAG_VALUE
+    NSString *dragValueJar = [NSBundle.mainBundle pathForResource:@"InspectorDragValue" ofType:@"jar"];
+    if (!dragValueJar) {
+        report[@"error"] = @"Inspector drag value overlay missing"; save();
+        BWPostStartupStatus(@"restartRequired", @"The Inspector drag display is missing. Check the local build and reopen Bitwig.");
+        return;
+    }
+    classpath = [NSString stringWithFormat:@"%@:%@", dragValueJar, classpath];
+#endif
 #if BW_STATUS_ROW_INSET
     NSString *statusRowJar = [NSBundle.mainBundle pathForResource:@"StatusRowInset" ofType:@"jar"];
     if (statusRowJar) classpath = [NSString stringWithFormat:@"%@:%@", statusRowJar, classpath];
@@ -580,6 +600,17 @@ static void runJava(void) {
         BWPostStartupStatus(@"restartRequired", @"Couldn’t initialize the iPad host. Reopen Bitwig to try again.");
         return;
     }
+#if BW_INSPECTOR_DRAG_VALUE
+    showInspectorDragValue = dlsym(nativeImage, "BWUIKitShowInspectorDragValue");
+    jclass dragValue = (*env)->FindClass(env, "InspectorDragValue");
+    JNINativeMethod dragMethod = {"show", "(Ljava/lang/String;J)V", (void *)showIOSInspectorDragValue};
+    if (!showInspectorDragValue || !dragValue || (*env)->RegisterNatives(env, dragValue, &dragMethod, 1) != JNI_OK) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionDescribe(env);
+        report[@"phase"] = @"iPad Inspector drag display adapter failed"; save();
+        BWPostStartupStatus(@"restartRequired", @"Couldn’t initialize the Inspector drag display. Reopen Bitwig to try again.");
+        return;
+    }
+#endif
     report[@"phase"]=@"initializing BitwigStudioMain";save();
     BWPostStartupStatus(@"frontend", @"Opening Bitwig Studio…");
     jclass mainClass=(*env)->FindClass(env,"com/bitwig/flt/app/BitwigStudioMain");

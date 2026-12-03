@@ -31,7 +31,7 @@ git clone --branch epic/6.1.7-multitouch https://github.com/curlcomplex/bitwig-i
 cd bitwig-ipad
 ```
 
-- Apple silicon Mac with Xcode, Python 3.10 or newer, and a macOS JDK for JNI headers (use JDK 25 or newer for the 6.1.7 plug-in and Grid options). Set `BITWIG_JDK_HOME` to choose the JDK explicitly.
+- Apple silicon Mac with Xcode, Python 3.10 or newer, and a macOS JDK for JNI headers (use JDK 25 or newer for 6.1.10 hosts and the 6.1.7 plug-in and Grid options). Set `BITWIG_JDK_HOME` to choose the JDK explicitly.
 - A local ARM64 Bitwig Studio 6.1.10 or 6.1.7 app. The builders also accept 6.1.4.
 - A compatible iOS Java 25 runtime at `vendor/java25-ios` with `lib/`, `conf/`, and `release`. See [runtime sources and local inputs](https://github.com/curlcomplex/bitwig-ipad/blob/epic/6.1.7-multitouch/THIRD_PARTY.md).
 
